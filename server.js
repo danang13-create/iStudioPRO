@@ -131,6 +131,9 @@ try { db.exec("ALTER TABLE campaigns ADD COLUMN pause_reason TEXT"); } catch {}
 try { db.exec("ALTER TABLE campaigns ADD COLUMN auto_resume INTEGER NOT NULL DEFAULT 0"); } catch {}
 try { db.exec("ALTER TABLE campaigns ADD COLUMN image_path TEXT"); } catch {}
 try { db.exec("ALTER TABLE campaigns ADD COLUMN daily_limit INTEGER"); } catch {}
+// La newsletter scritta in codice HTML (7 dicembre 2026): il modello com'è
+// stato incollato. Vuota, la newsletter è il testo di sempre.
+try { db.exec("ALTER TABLE campaigns ADD COLUMN html TEXT"); } catch {}
 // Disiscritti: chi ha chiesto di non essere più contattato non deve MAI ricevere nulla.
 try { db.exec("ALTER TABLE contacts ADD COLUMN opt_out INTEGER NOT NULL DEFAULT 0"); } catch {}
 try { db.exec("ALTER TABLE contacts ADD COLUMN opt_out_at TEXT"); } catch {}
@@ -666,6 +669,46 @@ const NON_PUO_RICEVERE = {
   whatsapp: 'Non ha detto sì alle novità su WhatsApp',
 };
 
+// ---- La newsletter in codice HTML (7 dicembre 2026) ----
+// Dal titolare: «nella sezione newsletter metti modo che posso inserire un
+// codice HTML per un modello email». Il codice lo scrive il locale (spesso
+// incollato da un editor di email): parte com'è, con due sole aggiunte.
+//  - [nome] e [cognome], come nel testo, ma resi innocui: un cliente che si
+//    chiama «<b>Mario</b>» non deve poter cambiare la grafica.
+//  - In fondo la strada per uscire (`piedeDelleNovita`), obbligatoria in ogni
+//    newsletter: prima di «</body>» se c'è, sennò in coda.
+// Il testo semplice, che i programmi di posta vogliono accanto all'HTML (e
+// che si legge nella Cronologia), si ricava dal codice: `htmlInTesto`.
+const NEWSLETTER_HTML_MASSIMO = 500 * 1024;
+function htmlInTesto(html) {
+  const entita = { nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", apos: "'" };
+  return String(html || '')
+    .replace(/<(head|style|script|title)\b[\s\S]*?<\/\1>/gi, '')
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, (x, u, t) => {
+      const scritta = t.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+      return scritta && scritta !== u ? `${scritta} (${u})` : u;
+    })
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|tr|h[1-6]|li|table|blockquote)>/gi, '\n')
+    .replace(/<li\b[^>]*>/gi, '• ')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&(nbsp|amp|lt|gt|quot|#39|apos);/g, (x, k) => entita[k])
+    .replace(/[ \t]+/g, ' ')
+    .replace(/ *\n */g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+function newsletterHtml(html, contact, piedeHtml) {
+  const sicuro = (t) => String(t == null ? '' : t)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const h = String(html || '')
+    .replace(/[\{\[]nome[\}\]]/gi, () => sicuro(contact.nome || ''))
+    .replace(/[\{\[]cognome[\}\]]/gi, () => sicuro(contact.cognome || ''));
+  if (!piedeHtml) return h;
+  return /<\/body>/i.test(h) ? h.replace(/<\/body>/i, () => `${piedeHtml}</body>`) : h + piedeHtml;
+}
+
 function renderTemplate(message, contact) {
   return message
     .replace(/[\{\[]nome[\}\]]/gi, contact.nome || '')
@@ -1045,7 +1088,7 @@ async function runCampaign(campaignId, opzioni) {
             to: contact.email,
             subject: renderTemplate(camp.subject || '', contact),
             text: body + piede.testo,
-            html: emailHtml(body, Boolean(immagine)) + piede.html,
+            html: camp.html ? newsletterHtml(camp.html, contact, piede.html) : emailHtml(body, Boolean(immagine)) + piede.html,
             headers: piede.intestazioni,
             attachments: immagine ? [{
               filename: immagine.filename || 'immagine.png',
@@ -2832,13 +2875,34 @@ app.post('/api/email/test', async (req, res) => {
 });
 
 // Invio newsletter email
+// Il modello HTML della newsletter, salvato per la prossima volta: uno solo.
+app.get('/api/email/modello', (req, res) => {
+  res.json({ html: getSetting('newsletter_modello_html') || '' });
+});
+app.post('/api/email/modello', (req, res) => {
+  const html = typeof (req.body || {}).html === 'string' ? req.body.html.trim() : '';
+  if (html.length > NEWSLETTER_HTML_MASSIMO) return res.status(400).json({ error: 'Il codice HTML è troppo lungo (più di 500 KB)' });
+  setSetting('newsletter_modello_html', html);
+  res.json({ ok: true, vuoto: !html });
+});
+
 app.post('/api/email/send', (req, res) => {
-  const { subject, message, contactIds, alias, image, imageName, dailyLimit } = req.body;
+  const { subject, contactIds, alias, image, imageName, dailyLimit } = req.body;
+  // Scritta in codice HTML: il testo semplice si ricava da lì, e
+  // l'immagine allegata no — nel codice le immagini sono indirizzi https://.
+  const html = typeof req.body.html === 'string' && req.body.html.trim() ? req.body.html.trim() : '';
+  if (html.length > NEWSLETTER_HTML_MASSIMO) {
+    return res.status(400).json({ error: 'Il codice HTML è troppo lungo (più di 500 KB): togli le immagini incollate dentro e usa i loro indirizzi https://' });
+  }
+  const message = html ? htmlInTesto(html) : req.body.message;
+  if (html && !message) {
+    return res.status(400).json({ error: 'Nel codice HTML non c\'è testo da leggere: senza, molti programmi di posta la mettono fra lo spam' });
+  }
   if (!subject || !message || !Array.isArray(contactIds) || contactIds.length === 0) {
     return res.status(400).json({ error: 'Oggetto, messaggio e almeno un destinatario sono obbligatori' });
   }
   let immagine = null;
-  if (image) {
+  if (image && !html) {
     immagine = leggiImmagine(image);
     if (!immagine) return res.status(400).json({ error: 'Formato immagine non valido' });
     immagine.filename = imageName || 'immagine.png';
@@ -2862,8 +2926,8 @@ app.post('/api/email/send', (req, res) => {
   // Si ignora di proposito quello che arriva dal browser: la regola deve valere anche se
   // la pagina viene scavalcata.
   const info = db
-    .prepare("INSERT INTO campaigns (message, subject, channel, total, alias, daily_limit) VALUES (?, ?, 'email', ?, ?, ?)")
-    .run(message, subject, contacts.length, (alias || '').trim() || null, tettoEmailGiornaliero());
+    .prepare("INSERT INTO campaigns (message, subject, channel, total, alias, daily_limit, html) VALUES (?, ?, 'email', ?, ?, ?, ?)")
+    .run(message, subject, contacts.length, (alias || '').trim() || null, tettoEmailGiornaliero(), html || null);
   const campaignId = info.lastInsertRowid;
   const insertMsg = db.prepare(
     'INSERT INTO campaign_messages (campaign_id, contact_id, destinatario, telefono) VALUES (?, ?, ?, ?)'

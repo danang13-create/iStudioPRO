@@ -100,6 +100,13 @@ imposta una volta sola nelle Impostazioni (vedi sopra). Due campi da non confond
 L'immagine allegata compare in cima all'email.
 Vengono elencati solo i contatti che hanno un indirizzo email.
 
+**Testo o codice HTML.** Sopra il testo scegli come scrivi la newsletter. Con **Codice HTML**
+incolli un modello già fatto (per esempio da un editor di email), oppure carichi il file .html con
+**📄 Carica un file .html**: **Anteprima** te lo mostra
+com'è, **Salva il modello** lo tiene per la volta dopo. [nome] e [cognome] funzionano anche lì.
+Le immagini dentro al modello devono essere indirizzi che cominciano con https://, e la riga per
+non ricevere più le novità la aggiunge iStudio in fondo da sola.
+
 ### Cronologia
 Lo storico degli invii, filtrabile per canale (WhatsApp / Newsletter).
 Il cestino elimina la registrazione dallo storico; **i messaggi già consegnati non vengono toccati.**

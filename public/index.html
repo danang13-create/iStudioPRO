@@ -3329,6 +3329,13 @@
         <label for="email-oggetto">Oggetto * (questo sì compare nell'email al destinatario)</label>
         <input id="email-oggetto" placeholder="es. Novità di luglio">
       </div>
+      <!-- Testo o codice HTML (7 dicembre 2026, dal titolare: «metti modo che
+           posso inserire un codice HTML per un modello email»). -->
+      <div class="email-modo" role="radiogroup" aria-label="Come scrivi la newsletter" style="display:flex;flex-wrap:wrap;gap:6px 18px;margin-bottom:10px">
+        <label style="display:flex;align-items:center;gap:6px;font-weight:400;cursor:pointer;margin:0"><input type="radio" name="email-modo" value="testo" checked autocomplete="off">Testo</label>
+        <label style="display:flex;align-items:center;gap:6px;font-weight:400;cursor:pointer;margin:0"><input type="radio" name="email-modo" value="html" autocomplete="off">Codice HTML (un modello)</label>
+      </div>
+      <div id="email-blocco-testo">
       <label for="email-testo">Testo — puoi usare
         <button type="button" class="token-inserisci" data-target="email-testo" data-token="[nome]">[nome]</button> e
         <button type="button" class="token-inserisci" data-target="email-testo" data-token="[cognome]">[cognome]</button>
@@ -3345,6 +3352,28 @@
           </div>
         </div>
         <p class="conteggio" style="margin-top:6px">L'immagine viene mostrata in cima all'email e allegata al messaggio.</p>
+      </div>
+      </div>
+      <div id="email-blocco-html" hidden>
+        <label for="email-html">Codice HTML — incolla il modello (anche da un editor di email). Puoi usare
+          <button type="button" class="token-inserisci" data-target="email-html" data-token="[nome]">[nome]</button> e
+          <button type="button" class="token-inserisci" data-target="email-html" data-token="[cognome]">[cognome]</button></label>
+        <textarea id="email-html" spellcheck="false" autocomplete="off" placeholder="<html>…</html>" style="font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.85rem;min-height:220px"></textarea>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px">
+          <button type="button" class="btn btn-secondario btn-piccolo" id="email-html-carica">📄 Carica un file .html</button>
+          <input type="file" id="email-html-file" accept=".html,.htm,text/html" style="display:none">
+          <button type="button" class="btn btn-secondario btn-piccolo" id="email-html-anteprima-btn">Anteprima</button>
+          <button type="button" class="btn btn-secondario btn-piccolo" id="email-html-salva">Salva il modello</button>
+          <span id="email-html-salvato" class="conteggio" style="margin:0"></span>
+        </div>
+        <p class="conteggio" style="margin-top:6px">
+          Le immagini nel codice sono indirizzi <b>https://</b> (quelle incollate dentro non arrivano). In fondo iStudio
+          aggiunge da sé la riga per non ricevere più le novità, obbligatoria in ogni newsletter. Il testo semplice che
+          i programmi di posta vogliono accanto all'HTML lo ricava iStudio dal codice. Il modello salvato si ritrova
+          qui la prossima volta.
+        </p>
+        <iframe id="email-html-anteprima" sandbox="" title="Anteprima della newsletter" hidden
+          style="display:block;width:100%;height:520px;margin-top:10px;border:1px solid var(--bordo);border-radius:8px;background:#fff"></iframe>
       </div>
     </div>
     <div class="card">
@@ -5495,12 +5524,63 @@ $('#btn-email-tutti').addEventListener('click', () => {
 });
 $('#btn-email-nessuno').addEventListener('click', () => { emailSelezionati.clear(); disegnaEmailDestinatari(); });
 
+// ---- Testo o codice HTML (7 dicembre 2026) ----
+const modoEmail = () => (($('input[name="email-modo"]:checked') || {}).value === 'html' ? 'html' : 'testo');
+function mostraModoEmail() {
+  const html = modoEmail() === 'html';
+  $('#email-blocco-testo').hidden = html;
+  $('#email-blocco-html').hidden = !html;
+}
+document.querySelectorAll('input[name="email-modo"]').forEach((r) => r.addEventListener('change', mostraModoEmail));
+// L'anteprima in una cornice chiusa (`sandbox` vuoto: niente script, niente
+// moduli), con un nome d'esempio al posto di [nome] e [cognome].
+$('#email-html-anteprima-btn').addEventListener('click', () => {
+  const codice = $('#email-html').value.trim();
+  if (!codice) return toast('Incolla prima il codice HTML');
+  const cornice = $('#email-html-anteprima');
+  cornice.srcdoc = codice.replace(/[{[]nome[}\]]/gi, 'Mario').replace(/[{[]cognome[}\]]/gi, 'Rossi');
+  cornice.hidden = false;
+});
+// Oppure il file .html (dal titolare: «oppure allegare il file .html»): si
+// legge nel browser e finisce nel campo, dove si vede e si può ritoccare.
+$('#email-html-carica').addEventListener('click', () => $('#email-html-file').click());
+$('#email-html-file').addEventListener('change', async (e) => {
+  const file = e.target.files[0];
+  e.target.value = '';   // così ricaricando lo stesso file l'evento riparte
+  if (!file) return;
+  if (file.size > 500 * 1024) return toast('Il file è troppo grande (più di 500 KB): le immagini vanno come indirizzi https://');
+  const codice = await file.text();
+  if (!/<[a-z!]/i.test(codice)) return toast('Questo file non sembra codice HTML');
+  if ($('#email-html').value.trim() && !confirm('Sostituisco il codice che c\'è adesso con quello del file?')) return;
+  $('#email-html').value = codice;
+  $('#email-html-anteprima-btn').click();
+  toast('File caricato: guarda l\'anteprima, poi salva il modello se vuoi tenerlo');
+});
+$('#email-html-salva').addEventListener('click', async () => {
+  const r = await fetch('/api/email/modello', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ html: $('#email-html').value }),
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) return toast(d.error || 'Il modello non si è salvato');
+  $('#email-html-salvato').textContent = d.vuoto ? 'Modello tolto' : 'Modello salvato';
+});
+// Il modello salvato torna nel campo, se il campo è vuoto.
+(async () => {
+  try {
+    const d = await (await fetch('/api/email/modello')).json();
+    if (d && d.html && !$('#email-html').value.trim()) $('#email-html').value = d.html;
+  } catch (e) { /* senza modello salvato, il campo resta vuoto */ }
+})();
+
 $('#btn-invia-email').addEventListener('click', async () => {
   const subject = $('#email-oggetto').value.trim();
-  const message = $('#email-testo').value.trim();
+  const inHtml = modoEmail() === 'html';
+  const html = inHtml ? $('#email-html').value.trim() : '';
+  const message = inHtml ? '' : $('#email-testo').value.trim();
   const alias = $('#email-alias').value.trim();
   if (!subject) return toast('Scrivi l\'oggetto della newsletter');
-  if (!message) return toast('Scrivi il testo della newsletter');
+  if (inHtml && !html) return toast('Incolla il codice HTML della newsletter');
+  if (!inHtml && !message) return toast('Scrivi il testo della newsletter');
   if (!emailSelezionati.size) return toast('Seleziona almeno un destinatario');
   if (!confirm('Inviare la newsletter a ' + emailSelezionati.size + ' destinatari?')) return;
   $('#btn-invia-email').disabled = true;
@@ -5508,8 +5588,8 @@ $('#btn-invia-email').addEventListener('click', async () => {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       // Niente dailyLimit: il tetto delle email lo mette il server, sempre lo stesso.
-      subject, message, contactIds: [...emailSelezionati], alias,
-      image: immagineEmail.dataUrl, imageName: immagineEmail.filename,
+      subject, message, html, contactIds: [...emailSelezionati], alias,
+      image: inHtml ? null : immagineEmail.dataUrl, imageName: inHtml ? null : immagineEmail.filename,
     }),
   });
   const data = await res.json();
