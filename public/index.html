@@ -9969,7 +9969,9 @@ function anteprimaFestivita(f) {
     return turni.length ? `${nome.toLowerCase()} ${turni.map((t) => `${t.da}–${t.a}`).join(' e ')}` : '';
   }).filter(Boolean);
   const ogni = f.ogniAnno ? ', ogni anno' : '';
-  if (!servizi.length) return `${f.nome.trim()}, ${quando}${ogni}: il locale è CHIUSO (nessun turno). Il bot lo dice a chi chiede quel giorno.`;
+  // Chiusa si fa notare (l'avviso giallo della scheda): è la scelta che toglie
+  // un giorno intero, e quella che si fa per sbaglio.
+  if (!servizi.length) return `⚠️ ${f.nome.trim()}, ${quando}${ogni}: il locale è CHIUSO (pranzo e cena «Chiuso»). Il bot dice «chiuso» a chi chiede quel giorno. Se invece sei aperto, scegli «Aperto, con gli orari di sempre» o scrivi gli orari.`;
   const valide = f.esperienze.filter((n) => nomiEsperienzeUI().includes(n));
   const cosa = valide.length ? `si prenota ${elencoConE(valide.map((n) => `«${n}»`))}`
     : f.nonInChat ? 'in chat NON si prenota: il bot lo dice, e chiede un altro giorno'
@@ -10112,8 +10114,12 @@ $('#festivita-elenco').addEventListener('click', (e) => {
   disegnaFestivita();
 });
 $('#festivita-aggiungi').addEventListener('click', () => {
+  // ⚠️ Pranzo e cena partono «come sempre» (9 dicembre 2026, dal titolare:
+  // «perché il 26 dicembre dice che è chiuso?»). Partivano «Chiuso»: chi
+  // aggiungeva Santo Stefano per spuntarci un menu si ritrovava il locale
+  // chiuso quel giorno, senza averlo scelto. Chiudere è una scelta.
   festivitaUI.push({ nome: '', dal: '', al: '', ogniAnno: false, pranzo: [], cena: [], slot: { pranzo: '', cena: '' }, esperienze: [],
-    modo: { pranzo: 'chiuso', cena: 'chiuso' } });
+    modo: { pranzo: 'solito', cena: 'solito' } });
   festivitaToccate = true;
   disegnaFestivita();
   const ultimo = $('#festivita-elenco .festa:last-child [data-campo="nome"]');

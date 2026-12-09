@@ -8410,7 +8410,9 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
     if (elenco.ristrette && elenco.valide.length === 1) {
       const unica = elenco.valide[0];
       const festa = d.giornoDetto ? festivitaDelGiorno(cfg, d.giornoDetto) : null;
-      if (festa && !esperienzeNominate(testo, elenco.valide).length && String(cfg.bot_t_festa_unica || '').trim()) {
+      // Solo un menu DELLE FESTE: il «Menù alla carta» di sempre, unico valido
+      // a Santo Stefano, non è «un menu speciale 🎄» (9 dicembre 2026).
+      if (festa && unica.soloFeste && !esperienzeNominate(testo, elenco.valide).length && String(cfg.bot_t_festa_unica || '').trim()) {
         return conTesta(() => proponiLaFesta(unica, festa, d));
       }
       return conTesta(() => presaLEsperienza(unica, d));
