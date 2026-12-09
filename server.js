@@ -3785,6 +3785,128 @@ app.post('/api/campaigns/:id/riprova-collegamento', (req, res) => {
   res.json({ ok: true, rimessi: daRiprovare.length });
 });
 
+// ---- I dati di un invio (9 dicembre 2026) ----
+// Dal titolare: «la parte delle newsletter: se possibile sapere chi l'ha
+// aperta, più dati per l'invio». Chi l'ha APERTA no, non da qui: l'apertura
+// si sa solo se il programma di posta del cliente scarica un'immagine da un
+// indirizzo pubblico, e iStudio gira sul computer del ristorante — deciso con
+// lui: prima i dati che iStudio ha già, poi aperture e clic con Brevo. Qui,
+// per ogni destinatario: com'è andata (consegnata, errore col motivo,
+// saltata), se poi ha tolto il consenso, e se ha PRENOTATO nei giorni dopo —
+// il dato che conta per un ristorante.
+// ⚠️ Le ore non sono tutte uguali: `sent_at` è UTC («datetime('now')»), il
+// consenso è un ISO in UTC, `creata_at` delle prenotazioni è l'ora LOCALE.
+// Si confrontano tutte come istanti, mai come testo.
+const GIORNI_DOPO_L_INVIO = 7;
+function motivoDellErrore(messaggio) {
+  const m = String(messaggio || '');
+  if (!m) return 'Altro';
+  if (/scritto male|non valido|invalid/i.test(m)) return 'Indirizzo scritto male';
+  if (/dominio|ENOTFOUND|non riceve posta/i.test(m)) return 'Dominio inesistente o senza posta';
+  if (/inesistent|non esiste|user unknown|no such user|does not exist|mailbox unavailable|\b550\b/i.test(m)) return 'Casella inesistente';
+  if (/piena|quota|mailbox full|\b452\b|\b552\b/i.test(m)) return 'Casella piena';
+  if (/spam|rifiut|blocked|denied|rejected|\b554\b/i.test(m)) return 'Rifiutata dal server del destinatario';
+  if (erroreDiCollegamento(m) || /timeout|ECONN|rete|non configurata|collegament/i.test(m)) return 'Problema di collegamento';
+  if (/non registrato su WhatsApp/i.test(m)) return 'Numero non su WhatsApp';
+  return 'Altro';
+}
+function istanteUtc(t) { const d = t ? new Date(String(t).replace(' ', 'T') + (/[zZ]|[+-]\d\d:\d\d$/.test(String(t)) ? '' : 'Z')) : null; return d && !isNaN(d) ? d : null; }
+function istanteLocale(t) { const d = t ? new Date(String(t).replace(' ', 'T')) : null; return d && !isNaN(d) ? d : null; }
+function datiDellInvio(base, campaignId, giorni = GIORNI_DOPO_L_INVIO) {
+  const camp = base.prepare('SELECT * FROM campaigns WHERE id = ?').get(campaignId);
+  if (!camp) return null;
+  const viaEmail = camp.channel === 'email';
+  const righe = base.prepare(`SELECT m.*, c.nome, c.cognome, c.email, c.telefono AS tel_contatto, c.consenso_email, c.consenso_email_at,
+      c.consenso_email_fonte, c.consenso_whatsapp, c.consenso_whatsapp_at, c.opt_out, c.opt_out_at
+    FROM campaign_messages m LEFT JOIN contacts c ON c.id = m.contact_id WHERE m.campaign_id = ? ORDER BY m.id`).all(campaignId);
+  const haPrenotazioni = base.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'prenotazioni'").get();
+  const prenotazioni = haPrenotazioni
+    // Anche quelle prese a mano dalla sala: chi riceve la newsletter e poi
+    // telefona ha prenotato per quella.
+    ? base.prepare('SELECT id, contact_id, telefono, telefono_contatto, email, persone, data, ora, stato, creata_at FROM prenotazioni').all()
+    : [];
+  const giorno = 24 * 3600 * 1000;
+  // Una rubrica di migliaia di nomi contro anni di prenotazioni: niente
+  // confronto tutti-con-tutti. Si tengono solo le prenotazioni nate dentro la
+  // finestra dell'invio e si indicizzano per contatto, telefono ed email.
+  const mandate = righe.map((r) => istanteUtc(r.sent_at)).filter(Boolean);
+  // reduce e non Math.min(...): con decine di migliaia di righe lo «spread» sfonda la pila
+  const da = mandate.reduce((m, t) => Math.min(m, t.getTime()), Infinity);
+  const a = mandate.reduce((m, t) => Math.max(m, t.getTime()), -Infinity) + giorni * giorno;
+  const perContatto = new Map(), perTelefono = new Map(), perEmail = new Map();
+  const metti = (mappa, chiave, p) => { if (!chiave) return; if (!mappa.has(chiave)) mappa.set(chiave, new Set()); mappa.get(chiave).add(p); };
+  for (const p of prenotazioni) {
+    const quando = istanteLocale(p.creata_at);
+    if (!quando || p.stato === 'annullata' || quando < da || quando > a) continue;
+    p.quando = quando;
+    metti(perContatto, p.contact_id, p);
+    for (const t of [p.telefono, p.telefono_contatto]) if (t) metti(perTelefono, normalizePhone(t), p);
+    metti(perEmail, String(p.email || '').trim().toLowerCase(), p);
+  }
+  const persone = righe.map((r) => {
+    const mandata = istanteUtc(r.sent_at);
+    const fine = mandata ? new Date(mandata.getTime() + giorni * giorno) : null;
+    const tel = normalizePhone(r.tel_contatto || (viaEmail ? '' : r.telefono) || '');
+    const mail = String(r.email || (viaEmail ? r.telefono : '') || '').trim().toLowerCase();
+    const candidate = new Set();
+    if (r.status === 'inviato' && mandata) {
+      for (const [mappa, chiave] of [[perContatto, r.contact_id], [perTelefono, tel], [perEmail, mail]]) {
+        if (chiave && mappa.has(chiave)) for (const p of mappa.get(chiave)) candidate.add(p);
+      }
+    }
+    const sue = [...candidate].filter((p) => p.quando >= mandata && p.quando <= fine)
+      .sort((x, y) => (x.data + x.ora).localeCompare(y.data + y.ora));
+    // Tolto dopo l'invio: il consenso di quel canale diventato «no», o lo STOP.
+    const canale = viaEmail ? 'email' : 'whatsapp';
+    const toltoAt = r[`consenso_${canale}`] === 'no' ? istanteUtc(r[`consenso_${canale}_at`]) : null;
+    const stopAt = r.opt_out ? istanteUtc(r.opt_out_at) : null;
+    const tolto = [toltoAt, stopAt].some((t) => t && mandata && t >= mandata && t <= fine);
+    return {
+      nome: [r.nome, r.cognome].filter(Boolean).join(' ') || r.destinatario || '',
+      recapito: viaEmail ? (r.email || r.telefono || '') : (r.telefono || ''),
+      stato: r.status, motivo: r.status === 'errore' ? motivoDellErrore(r.error) : (r.status === 'saltato' ? (r.error || 'Saltato') : ''),
+      errore: r.error || '', mandataAt: r.sent_at || '', tolto,
+      prenotazioni: sue.map((p) => ({ data: p.data, ora: p.ora, persone: p.persone })),
+    };
+  });
+  const conta = (f) => persone.filter(f).length;
+  const gruppi = (stato) => {
+    const g = {};
+    for (const p of persone.filter((x) => x.stato === stato)) g[p.motivo] = (g[p.motivo] || 0) + 1;
+    return Object.entries(g).sort((a, b) => b[1] - a[1]).map(([motivo, quanti]) => ({ motivo, quanti }));
+  };
+  const prenotanti = persone.filter((p) => p.prenotazioni.length);
+  return {
+    id: camp.id, canale: camp.channel, oggetto: camp.subject || '', nome: camp.alias || '', creataAt: camp.created_at, giorni,
+    totale: persone.length, consegnate: conta((p) => p.stato === 'inviato'), inAttesa: conta((p) => p.stato === 'in_attesa'),
+    errori: conta((p) => p.stato === 'errore'), erroriPerMotivo: gruppi('errore'),
+    saltate: conta((p) => p.stato === 'saltato'), saltatePerMotivo: gruppi('saltato'),
+    tolti: conta((p) => p.tolto),
+    hannoPrenotato: prenotanti.length,
+    prenotazioni: prenotanti.reduce((n, p) => n + p.prenotazioni.length, 0),
+    coperti: prenotanti.reduce((n, p) => n + p.prenotazioni.reduce((k, x) => k + (Number(x.persone) || 0), 0), 0),
+    persone,
+  };
+}
+app.get('/api/campaigns/:id/dati', (req, res) => {
+  const d = datiDellInvio(db, Number(req.params.id));
+  if (!d) return res.status(404).json({ error: 'Invio non trovato' });
+  if (req.query.formato !== 'csv') return res.json(d);
+  // Il foglio per chi lo vuole aprire in Excel: punto e virgola, come vuole
+  // l'Excel italiano, e il BOM perché gli accenti non diventino «Ã¨».
+  const cella = (v) => { const t = String(v == null ? '' : v); return /[";\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
+  const STATI = { inviato: 'Consegnata', errore: 'Errore', saltato: 'Saltata', in_attesa: 'In attesa' };
+  // `sent_at` è UTC: nel foglio va l'ora di qui, quella che legge il ristorante.
+  const oraDiQui = (t) => { const x = istanteUtc(t); if (!x) return ''; const z = (n) => String(n).padStart(2, '0');
+    return `${x.getFullYear()}-${z(x.getMonth() + 1)}-${z(x.getDate())} ${z(x.getHours())}:${z(x.getMinutes())}`; };
+  const righe = [['Nome', d.canale === 'email' ? 'Email' : 'Telefono', 'Esito', 'Motivo', 'Mandata', `Prenotato nei ${d.giorni} giorni dopo`, 'Coperti', 'Ha tolto il consenso']]
+    .concat(d.persone.map((p) => [p.nome, p.recapito, STATI[p.stato] || p.stato, p.motivo, oraDiQui(p.mandataAt),
+      p.prenotazioni.map((x) => `${x.data} ${x.ora}`).join(', '), p.prenotazioni.reduce((k, x) => k + (Number(x.persone) || 0), 0) || '', p.tolto ? 'Sì' : '']));
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="invio-${d.id}.csv"`);
+  res.send('\ufeff' + righe.map((r) => r.map(cella).join(';')).join('\r\n'));
+});
+
 app.get('/api/campaigns/:id', (req, res) => {
   const campaign = db.prepare('SELECT * FROM campaigns WHERE id = ?').get(req.params.id);
   if (!campaign) return res.status(404).json({ error: 'Campagna non trovata' });

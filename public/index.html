@@ -608,6 +608,25 @@
     background: var(--sfondo); border-radius: 10px; padding: 9px 14px; font-size: .85rem;
   }
   .riepilogo-dettagli b { display: block; font-size: 1.25rem; }
+  /* I dati di un invio (📊): le righe per persona vanno a capo da sole, così
+     a 390 px non serve una tabella da far scorrere di lato. */
+  /* I numeri in griglia: a 390 px stanno tre per riga, tutti larghi uguali */
+  .dati-numeri { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); }
+  .dati-nota { font-size: .85rem; color: var(--grigio); margin: 0 0 10px; line-height: 1.5; }
+  .dati-gruppo { border: 1px solid var(--bordo); border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; font-size: .85rem; }
+  .dati-gruppo div { display: flex; justify-content: space-between; gap: 10px; padding: 3px 0; }
+  .dati-filtri { display: flex; flex-wrap: wrap; gap: 6px; margin: 16px 0 8px; }
+  .dati-filtri .attivo { background: var(--verde-scuro); color: #fff; border-color: var(--verde-scuro); font-weight: 600; }
+  .dato-persona { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 10px; padding: 8px 2px; border-bottom: 1px solid var(--bordo); font-size: .85rem; }
+  .dato-persona .chi { min-width: 0; overflow-wrap: anywhere; }
+  .dato-persona .chi span { color: var(--grigio); }
+  .dato-persona .come { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+  .segno { border-radius: 999px; padding: 2px 8px; font-size: .75rem; font-weight: 600; white-space: nowrap; }
+  .segno.ok { background: var(--ok-fondo); color: var(--ok-testo); }
+  .segno.male { background: var(--male-fondo); color: var(--male-testo); }
+  .segno.saltato { background: var(--saltato-fondo); color: var(--saltato-testo); }
+  .segno.attesa, .segno.tolto { background: var(--sfondo); color: var(--grigio); }
+  .segno.prenotato { background: var(--avviso-fondo); color: var(--avviso-testo); }
   /* Sta in alto e non si può ignorare: è un avviso che riguarda tutto quello
      che si sta guardando, non una nota a piè di pagina. */
   /* ⚠️ Questa riga non è di contorno. Una regola su un #id batte il
@@ -5643,6 +5662,7 @@ function disegnaCampagne() {
     if (attiva) azioni.push(`<button class="btn btn-secondario btn-piccolo" title="Metti in pausa" data-azione="pausa" data-id="${c.id}">⏸️</button>`);
     if (riprendibile) azioni.push(`<button class="btn btn-secondario btn-piccolo" title="Riprendi da dove si era fermato" data-azione="riprendi" data-id="${c.id}">▶️</button>`);
     azioni.push(`<button class="btn btn-secondario btn-piccolo" title="Dettagli dell'invio" data-azione="dettagli" data-id="${c.id}">🔍</button>`);
+    azioni.push(`<button class="btn btn-secondario btn-piccolo" title="Dati dell'invio: chi l'ha ricevuto, chi ha prenotato dopo" data-azione="dati" data-id="${c.id}">📊</button>`);
     if (!attiva) azioni.push(`<button class="btn btn-rosso btn-piccolo" title="Elimina dalla cronologia" data-azione="elimina" data-id="${c.id}">🗑️</button>`);
 
     return `
@@ -5674,6 +5694,7 @@ $('#tabella-campagne').addEventListener('click', (e) => {
   if (b.dataset.azione === 'pausa') mettiInPausa(id);
   if (b.dataset.azione === 'riprendi') riprendiCampagna(id);
   if (b.dataset.azione === 'dettagli') apriDettagli(id);
+  if (b.dataset.azione === 'dati') apriDati(id);
   if (b.dataset.azione === 'elimina') eliminaCampagna(id);
 });
 
@@ -5790,6 +5811,109 @@ async function apriDettagli(id) {
   `;
   $('#velo-dettagli').classList.add('visibile');
 }
+
+// ---- dati di un invio (📊) ----
+// Dal titolare: «sapere chi l'ha aperta, più dati per l'invio». Qui ci sono
+// quelli che iStudio sa davvero: consegnate, errori col motivo, saltate, chi
+// ha tolto il consenso e — il dato che conta — chi ha PRENOTATO nei giorni
+// dopo. Le aperture no: la pagina lo dice, non lascia credere che non ci
+// siano state.
+let datiAperti = null;
+let filtroDati = 'tutti';
+const FILTRI_DATI = [
+  ['tutti', 'Tutti', () => true],
+  ['prenotato', '🍽️ Hanno prenotato', (p) => p.prenotazioni.length],
+  ['errore', 'Non riuscite', (p) => p.stato === 'errore'],
+  ['saltato', 'Saltate', (p) => p.stato === 'saltato'],
+  ['tolto', 'Hanno tolto il consenso', (p) => p.tolto],
+];
+const MOSTRA_PERSONE = 200;
+
+async function apriDati(id) {
+  const res = await fetch('/api/campaigns/' + id + '/dati');
+  const d = await res.json().catch(() => ({}));
+  if (!res.ok) return toast(d.error || 'Errore');
+  datiAperti = d;
+  filtroDati = 'tutti';
+  const viaEmail = d.canale === 'email';
+  $('#dettagli-titolo').textContent = '📊 ' + (d.nome || d.oggetto || 'Invio del ' + String(d.creataAt).replace('T', ' ').slice(0, 16));
+  $('#dettagli-sottotitolo').innerHTML = `<span style="color:var(--grigio);font-size:.85rem">${viaEmail ? 'Newsletter' : 'WhatsApp'} del ${esc(String(d.creataAt).replace('T', ' ').slice(0, 16))}</span>`;
+  disegnaDati();
+  $('#velo-dettagli').classList.add('visibile');
+}
+
+function disegnaDati() {
+  const d = datiAperti;
+  if (!d) return;
+  const viaEmail = d.canale === 'email';
+  const unaOPiu = (n, uno, piu) => `${n} ${n === 1 ? uno : piu}`;
+  const quota = d.consegnate ? Math.round((d.hannoPrenotato / d.consegnate) * 1000) / 10 : 0;
+  // I giorni non sono ancora finiti se l'ultimo messaggio è partito da meno di «giorni».
+  const ultima = d.persone.map((p) => p.mandataAt).filter(Boolean).sort().pop();
+  const aperta = ultima && Date.now() - new Date(ultima.replace(' ', 'T') + 'Z').getTime() < d.giorni * 864e5;
+  const filtro = FILTRI_DATI.find((f) => f[0] === filtroDati) || FILTRI_DATI[0];
+  const scelti = d.persone.filter(filtro[2]);
+  const elenco = (gruppi) => gruppi.map((g) => `<div><span>${esc(g.motivo)}</span><b>${g.quanti}</b></div>`).join('');
+  const segni = (p) => {
+    const s = [];
+    if (p.stato === 'inviato') s.push(`<span class="segno ok">${viaEmail ? 'Consegnata' : 'Consegnato'}</span>`);
+    if (p.stato === 'errore') s.push(`<span class="segno male" title="${esc(p.errore)}">${esc(p.motivo)}</span>`);
+    if (p.stato === 'saltato') s.push('<span class="segno saltato">Saltata</span>');
+    if (p.stato === 'in_attesa') s.push('<span class="segno attesa">In attesa</span>');
+    for (const x of p.prenotazioni) {
+      const giorno = x.data.split('-').reverse().slice(0, 2).join('/');
+      s.push(`<span class="segno prenotato">🍽️ ${esc(giorno)} ${esc(x.ora)} · ${unaOPiu(Number(x.persone) || 0, 'persona', 'persone')}</span>`);
+    }
+    if (p.tolto) s.push('<span class="segno tolto">Ha tolto il consenso</span>');
+    return s.join('');
+  };
+
+  $('#dettagli-corpo').innerHTML = `
+    <div class="riepilogo-dettagli dati-numeri">
+      <div><b style="color:var(--ok-testo)">${d.consegnate}</b> ${viaEmail ? 'consegnate' : 'consegnati'}</div>
+      <div><b style="color:var(--rosso)">${d.errori}</b> non ${viaEmail ? 'riuscite' : 'riusciti'}</div>
+      ${d.saltate ? `<div><b style="color:var(--saltato-testo)">${d.saltate}</b> ${viaEmail ? 'saltate' : 'saltati'}</div>` : ''}
+      ${d.inAttesa ? `<div><b>${d.inAttesa}</b> ancora da fare</div>` : ''}
+      <div><b>${d.tolti}</b> consenso tolto</div>
+      <div><b style="color:var(--avviso-testo)">${d.hannoPrenotato}</b> ${d.hannoPrenotato === 1 ? 'ha prenotato' : 'hanno prenotato'}</div>
+    </div>
+    <p class="dati-nota">
+      🍽️ <b>${unaOPiu(d.hannoPrenotato, 'persona ha', 'persone hanno')} prenotato</b> nei ${d.giorni} giorni dopo
+      ${d.hannoPrenotato ? `(${unaOPiu(d.prenotazioni, 'prenotazione', 'prenotazioni')}, ${unaOPiu(d.coperti, 'coperto', 'coperti')})` : ''}
+      ${d.consegnate ? `— il ${String(quota).replace('.', ',')}% di chi l'ha ricevuto` : ''}.
+      Si conta ogni prenotazione nata dopo il messaggio, anche presa al telefono: non vuol dire che
+      abbiano prenotato <i>per</i> questo invio, ma che l'avevano appena ricevuto.
+      ${aperta ? `<br>⏳ I ${d.giorni} giorni non sono ancora passati: il conto può ancora crescere.` : ''}
+    </p>
+    ${viaEmail ? `<p class="dati-nota">👁️ <b>Chi l'ha aperta</b> non si vede da qui: lo sa solo un servizio di invio in rete
+      (come Brevo), perché iStudio gira sul computer del ristorante.</p>` : ''}
+    ${d.erroriPerMotivo.length ? `<h3 style="font-size:.95rem;margin:16px 0 8px">Perché non sono arrivate</h3>
+      <div class="dati-gruppo">${elenco(d.erroriPerMotivo)}</div>` : ''}
+    ${d.saltatePerMotivo.length ? `<h3 style="font-size:.95rem;margin:16px 0 8px">Perché sono state saltate</h3>
+      <div class="dati-gruppo">${elenco(d.saltatePerMotivo)}</div>` : ''}
+    <div class="dati-filtri">
+      ${FILTRI_DATI.map(([chiave, nome, f]) => `<button class="btn btn-secondario btn-piccolo${chiave === filtroDati ? ' attivo' : ''}" data-filtro-dati="${chiave}">${nome} (${d.persone.filter(f).length})</button>`).join('')}
+    </div>
+    <div>
+      ${scelti.slice(0, MOSTRA_PERSONE).map((p) => `
+        <div class="dato-persona">
+          <div class="chi"><b>${esc(p.nome || '—')}</b> <span>${esc(p.recapito)}</span></div>
+          <div class="come">${segni(p)}</div>
+        </div>`).join('') || '<p class="dati-nota" style="margin-top:10px">Nessuno.</p>'}
+      ${scelti.length > MOSTRA_PERSONE ? `<p class="dati-nota" style="margin-top:10px">… e altri ${scelti.length - MOSTRA_PERSONE}: ci sono tutti nel foglio qui sotto.</p>` : ''}
+    </div>
+    <div style="margin-top:16px">
+      <a class="btn btn-secondario btn-piccolo" href="/api/campaigns/${d.id}/dati?formato=csv" download>⬇️ Scarica il foglio (Excel, CSV)</a>
+    </div>
+  `;
+}
+
+$('#dettagli-corpo').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-filtro-dati]');
+  if (!b) return;
+  filtroDati = b.dataset.filtroDati;
+  disegnaDati();
+});
 
 // Traduce in italiano comprensibile gli errori tecnici più frequenti
 function spiegaErrore(motivo) {

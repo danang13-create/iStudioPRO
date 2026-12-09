@@ -116,6 +116,7 @@ Accanto a ogni invio ci sono i pulsanti:
 | Pulsante | Cosa fa |
 |---|---|
 | 🔍 | **Dettagli**: quanti sono partiti, quanti no e **chi**, con il motivo spiegato in italiano |
+| 📊 | **Dati**: chi l'ha ricevuto, chi no e perché, chi ha tolto il consenso e soprattutto **chi ha prenotato nei 7 giorni dopo**, con i coperti. C'è anche il foglio da aprire in Excel. Chi ha *aperto* la newsletter da qui non si può sapere |
 | 🔁 | Dentro i Dettagli: **rimette in coda** chi è fallito per un problema di collegamento (vedi sotto) |
 | ⏸️ | Mette in **pausa** l'invio (si ferma dopo il messaggio in corso) |
 | ▶️ | **Riprende** da dove si era fermato — nessuno riceve il messaggio due volte |
