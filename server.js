@@ -894,9 +894,9 @@ const RITMO_DEFAULT = {
 // casella per qualche ora.
 // Modificabile dalle Impostazioni, ma solo fra valori previsti: un campo libero qui
 // inviterebbe a scriverci 5000, e il risultato sarebbero email rifiutate in massa.
-// Il 500 dal 9 dicembre 2026 (dal titolare): con la casella del proprio dominio
+// Il 450 e il 500 dal 9 dicembre 2026 (dal titolare): con la casella del proprio dominio
 // regge; con Gmail è il limite di Google, e la pagina lo dice quando lo si sceglie.
-const TETTI_EMAIL_AMMESSI = [100, 200, 300, 400, 500];
+const TETTI_EMAIL_AMMESSI = [100, 200, 300, 400, 450, 500];
 const TETTO_EMAIL_DEFAULT = 400;
 
 function tettoEmailGiornaliero() {
