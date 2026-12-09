@@ -894,7 +894,9 @@ const RITMO_DEFAULT = {
 // casella per qualche ora.
 // Modificabile dalle Impostazioni, ma solo fra valori previsti: un campo libero qui
 // inviterebbe a scriverci 5000, e il risultato sarebbero email rifiutate in massa.
-const TETTI_EMAIL_AMMESSI = [100, 200, 300, 400];
+// Il 500 dal 9 dicembre 2026 (dal titolare): con la casella del proprio dominio
+// regge; con Gmail è il limite di Google, e la pagina lo dice quando lo si sceglie.
+const TETTI_EMAIL_AMMESSI = [100, 200, 300, 400, 500];
 const TETTO_EMAIL_DEFAULT = 400;
 
 function tettoEmailGiornaliero() {
@@ -2970,14 +2972,15 @@ app.post('/api/email/send', (req, res) => {
     return res.status(400).json({ error: 'Nessuno dei contatti selezionati può ricevere le newsletter: non hanno un indirizzo email, hanno chiesto di non essere più contattati, o non hanno detto sì alle novità' });
   }
 
-  // Il tetto delle newsletter NON si sceglie invio per invio come su WhatsApp: vale quello
-  // impostato una volta sola nelle Impostazioni. Il numero dipende dal provider di posta,
-  // non da cosa serve in questo momento, quindi non ha senso richiederlo ogni volta.
-  // Si ignora di proposito quello che arriva dal browser: la regola deve valere anche se
-  // la pagina viene scavalcata.
+  // Il tetto delle newsletter si sceglie invio per invio (dal 9 dicembre 2026, dal
+  // titolare), ma solo fra i valori previsti: un numero fuori elenco — una pagina
+  // scavalcata, un 5000 — non passa, e vale quello delle Impostazioni. Senza tetto
+  // non si parte mai: il provider rifiuterebbe le email in massa.
+  const tettoScelto = parseInt(dailyLimit, 10);
+  const tetto = TETTI_EMAIL_AMMESSI.includes(tettoScelto) ? tettoScelto : tettoEmailGiornaliero();
   const info = db
     .prepare("INSERT INTO campaigns (message, subject, channel, total, alias, daily_limit, html) VALUES (?, ?, 'email', ?, ?, ?, ?)")
-    .run(message, subject, contacts.length, (alias || '').trim() || null, tettoEmailGiornaliero(), html || null);
+    .run(message, subject, contacts.length, (alias || '').trim() || null, tetto, html || null);
   const campaignId = info.lastInsertRowid;
   const insertMsg = db.prepare(
     'INSERT INTO campaign_messages (campaign_id, contact_id, destinatario, telefono) VALUES (?, ?, ?, ?)'

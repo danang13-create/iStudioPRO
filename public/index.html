@@ -1721,6 +1721,7 @@
                 <option value="200">200</option>
                 <option value="300">300</option>
                 <option value="400">400</option>
+                <option value="500">500</option>
               </select>
               <span>al giorno</span>
             </div>
@@ -1730,7 +1731,8 @@
           Superato questo numero la newsletter si mette in pausa da sola e riprende il giorno
           dopo alle 9:00. Serve perché i provider di posta rifiutano le email oltre un certo
           numero giornaliero: Gmail si ferma intorno a 500, contando anche quelle che mandi tu
-          normalmente. Se non sai cosa scegliere lascia il valore più alto.
+          normalmente. È il valore di partenza: nella Newsletter lo puoi cambiare invio per
+          invio. Se usi Gmail e non sai cosa scegliere, 400.
         </small>
 
         <div style="display:flex;gap:8px;margin-top:16px;flex-wrap:wrap">
@@ -3350,18 +3352,32 @@
         <label for="email-alias">Nome dell'invio (facoltativo, solo per te)</label>
         <input id="email-alias" placeholder="es. Newsletter luglio">
       </div>
-      <!-- Niente menù del tetto giornaliero, al contrario degli invii WhatsApp: quanti
-           messaggi al giorno accetta il provider di posta non è una preferenza di chi
-           invia, è un dato tecnico. Lo decide il programma (TETTO_EMAIL_GIORNALIERO in
-           server.js) e arriva qui dentro /api/status, così il numero non è scritto due volte. -->
+      <!-- Il limite di email al giorno (9 dicembre 2026, dal titolare: «aggiungi il
+           limite invio delle email per le newsletter, anche 500 al giorno»). Prima
+           c'era solo in Impostazioni, fino a 400; adesso si sceglie invio per invio,
+           come su WhatsApp, fra valori chiusi (TETTI_EMAIL_AMMESSI nel server, che
+           controlla). Parte dal valore delle Impostazioni, che arriva con /api/status. -->
       <div style="margin-bottom:12px">
+        <label for="email-tetto">Limite email giornaliero</label>
+        <select id="email-tetto" style="width:auto">
+          <option value="100">100</option>
+          <option value="200">200</option>
+          <option value="300">300</option>
+          <option value="400" selected>400</option>
+          <option value="500">500</option>
+        </select>
         <div id="email-stima" class="stima-tempo"></div>
         <small style="color:var(--grigio)">
-          iStudio manda al massimo <b id="email-tetto-testo">…</b> email al giorno: è il limite
-          oltre il quale i provider di posta cominciano a rifiutarle. Se i destinatari sono di
-          più, l'invio si mette in pausa da solo e <b>riprende il giorno dopo alle 9:00</b>,
-          da dove si era fermato. Non devi fare niente.
+          Raggiunto il limite l'invio si mette in pausa da solo e <b>riprende il giorno dopo
+          alle 9:00</b>, da dove si era fermato. Serve perché oltre un certo numero al giorno i
+          provider di posta rifiutano le email. Il valore di partenza è quello delle
+          Impostazioni (<b id="email-tetto-testo">…</b>).
         </small>
+        <div id="email-tetto-avviso" class="avviso" hidden style="margin-top:8px">
+          ⚠️ Con <b>Gmail</b> 500 è proprio il limite di Google, e nel conto entrano anche le email
+          che mandi tu normalmente: qualcuna potrebbe essere rifiutata. Con la casella del tuo
+          dominio (es. info@iltuolocale.it) di solito 500 va bene.
+        </div>
       </div>
       <div style="margin-bottom:12px">
         <label for="email-oggetto">Oggetto * (questo sì compare nell'email al destinatario)</label>
@@ -4153,6 +4169,7 @@ async function aggiornaStato() {
       tettoEmail = s.tettoEmail;
       const t = $('#email-tetto-testo');
       if (t) t.textContent = s.tettoEmail;
+      mostraTettoEmailDiPartenza(s.tettoEmail);
     }
     mostraVersione(s.versione);
     mostraAggiornamento(s.aggiornamento);
@@ -5056,7 +5073,7 @@ function aggiornaStima(canale) {
   // WhatsApp: lo sceglie l'utente dal menù. Email: lo decide il programma e arriva dal
   // server (vedi TETTO_EMAIL_GIORNALIERO). Finché /api/status non ha risposto vale null,
   // e la stima mostra semplicemente il tempo totale invece di un numero di giorni sbagliato.
-  const limite = isWa ? parseInt($('#invio-tetto').value, 10) : tettoEmail;
+  const limite = parseInt($(isWa ? '#invio-tetto' : '#email-tetto').value, 10);
   if (Number.isFinite(limite) && limite > 0 && n > limite) {
     const giorni = Math.ceil(n / limite);
     box.innerHTML = `⏱️ <b>${n}</b> destinatari · ${limite} al giorno → circa <b>${giorni} giorni</b>`
@@ -5066,7 +5083,17 @@ function aggiornaStima(canale) {
   }
 }
 $('#invio-tetto').addEventListener('change', () => aggiornaStima('whatsapp'));
-// Per le email non c'è nessun menù da ascoltare: il tetto è fisso.
+// Il menù delle email parte dal valore delle Impostazioni, finché non lo tocchi tu.
+let emailTettoScelto = false;
+function mostraTettoEmailDiPartenza(v) {
+  const sel = $('#email-tetto');
+  if (!sel || emailTettoScelto) return;
+  if ([...sel.options].some((o) => +o.value === +v)) sel.value = String(v);
+  avvisoTettoEmail();
+  aggiornaStima('email');
+}
+function avvisoTettoEmail() { $('#email-tetto-avviso').hidden = +$('#email-tetto').value < 500; }
+$('#email-tetto').addEventListener('change', () => { emailTettoScelto = true; avvisoTettoEmail(); aggiornaStima('email'); });
 
 function disegnaDestinatari() {
   const box = $('#lista-destinatari');
@@ -5683,8 +5710,8 @@ $('#btn-invia-email').addEventListener('click', async () => {
   const res = await fetch('/api/email/send', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      // Niente dailyLimit: il tetto delle email lo mette il server, sempre lo stesso.
-      subject, message, html, contactIds: [...emailSelezionati], alias,
+      // Il server lo accetta solo se è fra i valori previsti (TETTI_EMAIL_AMMESSI).
+      subject, message, html, contactIds: [...emailSelezionati], alias, dailyLimit: $('#email-tetto').value,
       image: inHtml ? null : immagineEmail.dataUrl, imageName: inHtml ? null : immagineEmail.filename,
     }),
   });
@@ -6132,6 +6159,7 @@ function impostaTettoEmail(v) {
   tettoEmail = +v;
   const testo = $('#email-tetto-testo');
   if (testo) testo.textContent = v;
+  mostraTettoEmailDiPartenza(v);
 }
 
 // Mostra/nasconde lo stato "pause disattivate": interruttore, campi sbiaditi e avviso fisso

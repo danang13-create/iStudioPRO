@@ -67,11 +67,12 @@ Il menù **«Limite messaggi giornaliero»**, nella scheda «Invia messaggio», 
 utile per gli invii WhatsApp grossi. Scegli un valore già pronto (100, 200, 300, 400, 500)
 oppure **Nessun limite**.
 
-> **Nella Newsletter quel menù non c'è, ed è voluto.** Il massimo di email al giorno si decide
-> **una volta sola**, in *Impostazioni → Impostazioni pause → «Massimo di email al giorno»*
-> (100, 200, 300 o 400; parte da **400**). Quante email accetta il tuo provider non cambia da un
-> invio all'altro, quindi non ha senso richiederlo ogni volta. Se i destinatari sono di più,
+> **Anche la Newsletter ha il suo menù: «Limite email giornaliero»** (100, 200, 300, 400 o
+> **500**). Parte dal valore scritto in *Impostazioni → Impostazioni pause → «Massimo di email al
+> giorno»* (di partenza **400**) e lo cambi invio per invio. Se i destinatari sono di più,
 > l'invio va in pausa e riprende il giorno dopo alle 9:00, da dove si era fermato.
+> ⚠️ Con **Gmail** 500 è proprio il limite di Google, contando anche le email che mandi tu:
+> qualcuna potrebbe essere rifiutata. Con la casella del tuo dominio di solito va bene.
 
 > **Parte già su 100 al giorno**, di proposito: è il valore prudente con cui conviene cominciare
 > finché non sai come reagisce il tuo numero. Puoi alzarlo quando vuoi — la scelta vale per il
