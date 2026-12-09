@@ -144,10 +144,21 @@
   .frecce { display: flex; align-items: center; gap: 8px; }
   .conteggio { color: var(--grigio); font-size: .84rem; }
   /* I giorni pieni: una riga per giorno, col suo tasto per riaprirlo. */
-  #pieno-giorno-riga { margin: 0 0 12px; }
+  /* La barra dello stato del giorno: delimitata, una sola, sopra i turni. */
+  .stato-giorno { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 0 0 14px;
+    padding: 10px 10px 10px 14px; border: 1px solid var(--bordo); border-left: 5px solid var(--verde-scuro);
+    border-radius: 10px; background: var(--carta); }
+  .stato-giorno[hidden] { display: none; }
+  .stato-giorno-testo { flex: 1 1 220px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .stato-giorno-testo b { font-size: .95rem; }
+  .stato-giorno-testo span { color: var(--grigio); font-size: .84rem; }
+  .stato-giorno.pieno { background: var(--giu-fondo); border-color: var(--giu-bordo); border-left-color: var(--rosso); }
+  .stato-giorno.pieno .stato-giorno-testo b, .stato-giorno.pieno .stato-giorno-testo span { color: var(--giu-testo); }
+  @media (max-width: 480px) { .stato-giorno #pieno-giorno { width: 100%; } }
   .pieni { display: flex; flex-wrap: wrap; gap: 8px; }
   .pieno-voce { display: inline-flex; align-items: center; gap: 10px; padding: 6px 6px 6px 12px;
-    border: 1px solid var(--bordo); border-radius: 10px; font-size: .92rem; }
+    border: 1px solid var(--giu-bordo); border-left: 4px solid var(--rosso); background: var(--giu-fondo);
+    color: var(--giu-testo); border-radius: 10px; font-size: .92rem; }
   @media (max-width: 480px) { .pieno-voce { width: 100%; justify-content: space-between; } }
   .solo-per-chi-ascolta {
     position: absolute; width: 1px; height: 1px; overflow: hidden;
@@ -838,15 +849,25 @@
         <span class="etichetta">Aggiorna</span>
       </button>
     </div>
-    <!-- Com'è messa la giornata, turno per turno: lo disegna
-         Turni.disegnaRiepilogo (comune/turni.js), lo stesso della piattaforma. -->
-    <div id="turni"></div>
-    <!-- Il sold out del giorno che si sta guardando (24 novembre 2026, chiesto
-         dal titolare): un tasto qui, e l'elenco di tutti in fondo alla pagina.
-         Non c'è nei giorni passati né in quelli di chiusura del locale. -->
-    <div id="pieno-giorno-riga" hidden>
+    <!-- LO STATO DEL GIORNO: il sold out, in un posto solo (9 dicembre 2026,
+         dal titolare: «l'opzione sold out messa in posizione sbagliata, crea
+         una funzione migliore e che sia delineata, non che si vede sotto e
+         sopra ad ogni giorno»). Prima c'erano un cartello sopra i turni e un
+         tasto sotto; adesso una barra sola, col bordo, sopra i turni: dice se
+         il bot prende prenotazioni e ha il tasto per cambiarlo. Rossa quando
+         il giorno è pieno. Non c'è nei giorni passati né in quelli di chiusura
+         del locale. L'elenco di tutti i giorni pieni resta in fondo. -->
+    <div id="pieno-giorno-riga" class="stato-giorno" hidden>
+      <div class="stato-giorno-testo">
+        <b id="pieno-giorno-titolo"></b>
+        <span id="pieno-giorno-sotto"></span>
+      </div>
       <button class="btn btn-secondario btn-piccolo" id="pieno-giorno" type="button"></button>
     </div>
+    <!-- Com'è messa la giornata, turno per turno: lo disegna
+         Turni.disegnaRiepilogo (comune/turni.js), lo stesso della piattaforma.
+         Qui senza il cartello del sold out: lo dice la barra qui sopra. -->
+    <div id="turni" data-sold-out-a-parte></div>
     <!-- Chi aspetta un posto per questo giorno: sta sopra l'elenco perché è la
          domanda che si fa PRIMA di dare via un tavolo. -->
     <!-- Quello che i clienti hanno comunicato, tutto insieme: si legge una
@@ -1243,7 +1264,12 @@ function disegnaTastoPieno(d) {
   const b = $('#pieno-giorno');
   const pieno = !!(d && d.soldOut);
   b.dataset.pieno = pieno ? '1' : '';
-  b.textContent = pieno ? 'Togli il sold out: il bot riprende le prenotazioni' : '🚫 Segna questo giorno pieno (sold out)';
+  riga.className = pieno ? 'stato-giorno pieno' : 'stato-giorno';
+  $('#pieno-giorno-titolo').textContent = pieno ? '🚫 Sold out' : 'Il bot prende prenotazioni';
+  $('#pieno-giorno-sotto').textContent = pieno
+    ? 'Il bot risponde «non c\'è più posto». Le prenotazioni già prese restano, e se ne aggiungono a mano.'
+    : 'Se il giorno è pieno, segnalo: il bot smette di prenotare.';
+  b.textContent = pieno ? 'Riapri le prenotazioni' : '🚫 Segna sold out';
 }
 // Segna o toglie, e ridisegna tutto quello che lo mostra: la giornata, la
 // settimana e l'elenco. ⚠️ L'errore del server si fa LEGGERE: un tasto che non

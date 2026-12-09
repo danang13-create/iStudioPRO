@@ -8805,6 +8805,11 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
       const faq = cercaFaq(db, testo);
       if (faq) { risposte.push(riempi(faq, valori)); return esito; }
       if (eSaluto(testo)) { risposte.push(di('bot_t_persone_no')); return esito; }
+      // «Vorrei prenotare» detto alla domanda delle persone (9 dicembre 2026,
+      // visto nel controllo completo): non è una risposta sbagliata, è la
+      // stessa cosa detta con altre parole. Si richiede il numero e basta —
+      // senza «non ho capito» e senza contare un tentativo.
+      if (!String(testo || '').includes('?') && /(prenot|tavolo|riserv)/.test(t)) { risposte.push(di('bot_t_quante')); return esito; }
       const tentativi = (dati.tentativi || 0) + 1;
       if (tentativi >= tentativiMassimi) {
         // Basta così (tre di partenza): da qui in poi insistere peggiora

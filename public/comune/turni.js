@@ -296,6 +296,10 @@ window.Turni = (function () {
     const cartello = (d && d.soldOut ? '<p class="tg-cartello">🚫 Sold out — il bot non prende prenotazioni</p>'
       : d && d.chiuso ? '<p class="tg-cartello">🔒 Chiusura — il bot non prende prenotazioni</p>' : '')
       + avviso;
+    // ⚠️ Dove il sold out lo dice già un'altra cosa (la barra dello stato del
+    // giorno, in sala: `data-sold-out-a-parte`), il cartello non si ripete —
+    // era «sotto e sopra ad ogni giorno» (9 dicembre 2026, dal titolare).
+    const qui = el.hasAttribute && el.hasAttribute('data-sold-out-a-parte') && d && d.soldOut ? avviso : cartello;
     // I campi «tavolo» vuoti si fanno notare nell'elenco, quando c'è da
     // assegnarli (vedi planning.css, «tavoli-da-assegnare»).
     if (typeof document !== 'undefined' && document.body) {
@@ -303,11 +307,11 @@ window.Turni = (function () {
     }
     el.onclick = (e) => { if (e.target.closest('[data-vai-al-tavolo]')) vaiAlPrimoSenzaTavolo(); };
     if (!righe.length) {
-      el.innerHTML = cartello || '<p class="tg-vuoto">Chiuso in questo giorno</p>';
+      el.innerHTML = qui || '<p class="tg-vuoto">Chiuso in questo giorno</p>';
       return;
     }
     const servizi = [...new Set(righe.map((r) => r.servizio))];
-    el.innerHTML = cartello + '<div class="turni-giorno">' + servizi.map((s) => `
+    el.innerHTML = qui + '<div class="turni-giorno">' + servizi.map((s) => `
       <section class="tg-servizio" aria-label="${sicuro(NOMI_SERVIZI[s] || s)}">
         <h3>${sicuro(NOMI_SERVIZI[s] || s)}</h3>
         <div class="tg-schede">${righe.filter((r) => r.servizio === s).map(schedaTurno).join('')}</div>
