@@ -154,6 +154,56 @@ for (const canale of ['email', 'whatsapp']) {
   try { db.exec(`ALTER TABLE contacts ADD COLUMN consenso_${canale}_at TEXT`); } catch {}
   try { db.exec(`ALTER TABLE contacts ADD COLUMN consenso_${canale}_fonte TEXT`); } catch {}
 }
+// ⚠️ NIENTE NOVITÀ DA NESSUNA PARTE = «CONSENSO: NO» (9 dicembre 2026).
+// Dal titolare: «se entrambi non vuole ricevere deve andare in automatico la
+// spunta non consenso». Le strade che scrivono il consenso sono tante (la
+// scheda, NO NEWSLETTER in chat, il sì/no dopo la prenotazione, il CSV), e
+// una che se ne dimentica basterebbe: la regola la fa il database, con due
+// «trigger», per tutte. Il motivo è suo, diverso da STOP e dal No scelto a
+// mano: così, se uno dei due canali torna «sì», il No messo da solo si
+// toglie da solo — e solo quello. STOP e il No scelto restano.
+// Il motore del bot non guarda `opt_out`: le prenotazioni in chat continuano.
+const MOTIVO_NIENTE_NOVITA = 'Non vuole novità né via email né su WhatsApp';
+const REGOLA_NIENTE_NOVITA = `
+  DROP TRIGGER IF EXISTS niente_novita_dopo_modifica;
+  DROP TRIGGER IF EXISTS niente_novita_dopo_inserimento;
+  DROP TRIGGER IF EXISTS novita_di_nuovo;
+  CREATE TRIGGER niente_novita_dopo_modifica AFTER UPDATE ON contacts
+    WHEN NEW.consenso_email = 'no' AND NEW.consenso_whatsapp = 'no' AND NEW.opt_out = 0
+    BEGIN
+      UPDATE contacts SET opt_out = 1, opt_out_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+        opt_out_motivo = '${MOTIVO_NIENTE_NOVITA}' WHERE id = NEW.id;
+    END;
+  CREATE TRIGGER niente_novita_dopo_inserimento AFTER INSERT ON contacts
+    WHEN NEW.consenso_email = 'no' AND NEW.consenso_whatsapp = 'no' AND NEW.opt_out = 0
+    BEGIN
+      UPDATE contacts SET opt_out = 1, opt_out_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+        opt_out_motivo = '${MOTIVO_NIENTE_NOVITA}' WHERE id = NEW.id;
+    END;
+  CREATE TRIGGER novita_di_nuovo AFTER UPDATE OF consenso_email, consenso_whatsapp ON contacts
+    WHEN NEW.opt_out = 1 AND NEW.opt_out_motivo = '${MOTIVO_NIENTE_NOVITA}'
+      AND NOT (NEW.consenso_email = 'no' AND NEW.consenso_whatsapp = 'no')
+    BEGIN
+      UPDATE contacts SET opt_out = 0, opt_out_at = NULL, opt_out_motivo = NULL WHERE id = NEW.id;
+    END;`;
+function applicaRegolaNienteNovita(archivio) {
+  archivio.exec(REGOLA_NIENTE_NOVITA);
+  // chi era già così prima della regola
+  return archivio.prepare(`UPDATE contacts SET opt_out = 1, opt_out_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), opt_out_motivo = ?
+    WHERE consenso_email = 'no' AND consenso_whatsapp = 'no' AND opt_out = 0`).run(MOTIVO_NIENTE_NOVITA).changes;
+}
+{
+  const quanti = applicaRegolaNienteNovita(db);
+  if (quanti) console.log(`Rubrica: ${quanti === 1 ? 'un contatto' : quanti + ' contatti'} senza novità né via email né su WhatsApp ${quanti === 1 ? 'messo' : 'messi'} su «Consenso: No».`);
+}
+// Il motivo da scrivere quando dalla scheda si salva «Consenso: No»: quello
+// che c'era (STOP, un No scelto) resta; se i due canali sono «no», è il No
+// automatico; altrimenti è un No scelto a mano.
+function motivoDelNo(prima, corpo) {
+  if (prima && prima.opt_out && prima.opt_out_motivo && prima.opt_out_motivo !== MOTIVO_NIENTE_NOVITA) return prima.opt_out_motivo;
+  if (corpo && corpo.consenso_email === 'no' && corpo.consenso_whatsapp === 'no') return MOTIVO_NIENTE_NOVITA;
+  return 'Consenso: No';
+}
 try { db.exec("ALTER TABLE campaigns ADD COLUMN resume_after TEXT"); } catch {}
 
 // Un invio non sopravvive al riavvio del server, ma ora è ripartibile: i destinatari
@@ -2562,7 +2612,7 @@ app.post('/api/contacts', (req, res) => {
   const info = db
     .prepare('INSERT INTO contacts (nome, cognome, email, telefono, opt_out, opt_out_at, opt_out_motivo) VALUES (?, ?, ?, ?, ?, ?, ?)')
     .run(nome.trim(), (cognome || '').trim(), (email || '').trim(), numeroInRubrica(telefono),
-      negato ? 1 : 0, negato ? new Date().toISOString() : null, negato ? 'Consenso: No' : null);
+      negato ? 1 : 0, negato ? new Date().toISOString() : null, negato ? motivoDelNo(null, req.body) : null);
   // La spunta «Arrivato da una prenotazione» vale anche per un contatto nuovo.
   if (req.body.daPrenotazione) {
     db.prepare('UPDATE contacts SET provenienza = ? WHERE id = ?').run(PROVENIENZA_PRENOTAZIONE, info.lastInsertRowid);
@@ -2583,7 +2633,7 @@ app.put('/api/contacts/:id', (req, res) => {
   const negato = consensoNegato(req.body.consenso);
   // se era già escluso (es. per una richiesta STOP) e resta "No", si conserva motivo e data
   const opt_out_at = negato ? (prima.opt_out ? prima.opt_out_at : new Date().toISOString()) : null;
-  const opt_out_motivo = negato ? (prima.opt_out && prima.opt_out_motivo ? prima.opt_out_motivo : 'Consenso: No') : null;
+  const opt_out_motivo = negato ? motivoDelNo(prima, req.body) : null;
   db.prepare('UPDATE contacts SET nome = ?, cognome = ?, email = ?, telefono = ?, opt_out = ?, opt_out_at = ?, opt_out_motivo = ? WHERE id = ?').run(
     nome.trim(), (cognome || '').trim(), (email || '').trim(), numeroInRubrica(telefono),
     negato ? 1 : 0, opt_out_at, opt_out_motivo, req.params.id

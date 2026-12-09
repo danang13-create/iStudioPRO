@@ -560,11 +560,6 @@
   /* «Prenotazione»: il contatto è entrato in rubrica da solo, prenotando dal bot. */
   .segno-prov { display: inline-block; margin-left: 6px; padding: 1px 7px; border: 1px solid var(--bordo);
     border-radius: 999px; font-size: .74rem; color: var(--grigio); white-space: nowrap; cursor: help; }
-  /* Le novità per canale (25 novembre 2026): ✉️ e 💬 accanto al nome; barrati
-     con ✕ dove il contatto non riceve. */
-  .segni-cons { white-space: nowrap; }
-  .segno-cons { display: inline-block; margin-left: 4px; font-size: .78rem; cursor: help; }
-  .segno-cons.no { opacity: .55; }
   .consensi-novita { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
   .consensi-novita select { width: 100%; }
   .consenso-fonte { display: block; margin-top: 4px; font-size: .78rem; color: var(--grigio); }
@@ -993,6 +988,21 @@
   #scheda-anagrafiche th:nth-child(3) { min-width: 130px; }
   #scheda-anagrafiche th:nth-child(4) { min-width: 150px; }
   .rub-tel, .rub-azioni { white-space: nowrap; }
+  .rub-email { word-break: break-all; color: var(--grigio); }
+  .rub-nome { font-weight: 600; }
+  .rub-tel { font-variant-numeric: tabular-nums; }
+  /* La provenienza: un'etichetta nella sua colonna; sul telefono la colonna
+     si toglie e l'etichetta va sotto il nome. */
+  .tag-prov { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: .76rem; font-weight: 600;
+    white-space: nowrap; border: 1px solid var(--bordo); background: var(--carta-2); color: var(--grigio); cursor: help; }
+  .tag-prov.prenotazione { background: var(--avviso-fondo); color: var(--avviso-testo); border-color: var(--avviso-bordo); }
+  .tag-prov.altro { background: var(--sfondo); color: var(--testo); }
+  .rub-prov-sotto, .rub-cognome-sotto { display: none; }
+  /* La scheda del contatto: in alto, a colpo d'occhio, da dove viene e cosa riceve. */
+  .c-stati { display: flex; flex-wrap: wrap; gap: 6px; margin: -4px 0 14px; }
+  .c-stati:empty { display: none; }
+  .toggle-consenso.bloccato button { cursor: not-allowed; }
+  .toggle-consenso.bloccato button:not(.attivo-no) { opacity: .45; }
   /* Il nome del cliente nella tabella del servizio: un pulsante vestito da
      testo. Sui dispositivi a tocco prende l'altezza di un dito (vedi sotto). */
   .nome-cliente { border: none; background: none; padding: 0; font: inherit; color: var(--verde-testo);
@@ -1187,6 +1197,14 @@
     #scheda-anagrafiche th:nth-child(1), #scheda-anagrafiche th:nth-child(2),
     #scheda-anagrafiche th:nth-child(3), #scheda-anagrafiche th:nth-child(4) { min-width: 0; }
     #scheda-anagrafiche th, #scheda-anagrafiche td { padding: 9px 6px; }
+    /* Sul telefono: nome e cognome insieme, l'etichetta sotto, e via le
+       colonne del cognome e della provenienza — il numero resta tutto in vista. */
+    #scheda-anagrafiche table th:nth-child(2), #scheda-anagrafiche table td:nth-child(2),
+    #scheda-anagrafiche table th:nth-child(5), #scheda-anagrafiche table td:nth-child(5) { display: none; }
+    .rub-cognome-sotto { display: inline; }
+    .rub-prov-sotto { display: block; margin-top: 4px; font-weight: 400; }
+    .rub-prov-sotto .tag-prov { max-width: 9em; overflow: hidden; text-overflow: ellipsis; vertical-align: top; font-size: .72rem; padding: 1px 7px; }
+    .rub-prov-sotto .tag-icona { display: none; }
     .rub-azioni .btn { display: block; margin: 3px 0; }
   }
 
@@ -1805,6 +1823,7 @@
             <th data-ordina="cognome" aria-sort="none"><button type="button" class="ordina">Cognome</button></th>
             <th data-ordina="email" aria-sort="none"><button type="button" class="ordina">Email</button></th>
             <th data-ordina="telefono" aria-sort="none"><button type="button" class="ordina">Telefono</button></th>
+            <th data-ordina="provenienza" aria-sort="none"><button type="button" class="ordina">Provenienza</button></th>
             <th></th>
           </tr></thead>
           <tbody id="tabella-contatti"></tbody>
@@ -1813,7 +1832,7 @@
       <p id="contatti-vuoto" class="vuoto" style="display:none">La rubrica è vuota: usa «➕ Aggiungi contatto» o importa un CSV.</p>
       <!-- La legenda dei segni accanto al nome (25 novembre 2026): sul telefono
            il suggerimento al passaggio del mouse non c'è. -->
-      <p class="conteggio" id="rubrica-legenda">✉️ 💬 riceve le novità via email / su WhatsApp · con ✕ non le riceve (ha detto no, o è arrivato da una prenotazione e non ha ancora detto sì) · 🚫 non riceve nessun messaggio.</p>
+      <p class="conteggio" id="rubrica-legenda">🚫 non riceve nessun messaggio · se riceve le novità via email e su WhatsApp lo vedi aprendo il contatto con ✏️.</p>
       <div id="paginazione" class="pagine" style="display:none">
         <span class="conteggio" id="pagina-info" style="margin:0"></span>
         <span class="pagine-tasti">
@@ -3446,6 +3465,9 @@
       <h2 id="form-titolo" style="margin:0">Nuovo contatto</h2>
       <button class="btn btn-secondario btn-piccolo" type="button" id="btn-chiudi-contatto">Chiudi</button>
     </div>
+    <!-- Da dove viene e cosa riceve (9 dicembre 2026): i segni ✉️ 💬 che
+         stavano nella tabella, qui, in parole, e aggiornati mentre si cambia. -->
+    <div class="c-stati" id="c-stati" aria-live="polite"></div>
     <form id="form-contatto">
       <input type="hidden" id="c-id">
       <div class="griglia">
@@ -4346,11 +4368,28 @@ async function caricaContatti() {
 // l'elenco dei destinatari è «I miei contatti», e «Seleziona tutti» prende
 // quello che si vede.
 const DALLA_PRENOTAZIONE = 'Prenotazione';
+// Il motivo del «Consenso: No» messo da solo: è lo stesso scritto dal server.
+const MOTIVO_NIENTE_NOVITA = 'Non vuole novità né via email né su WhatsApp';
 const ePrenotazione = (c) => c.provenienza === DALLA_PRENOTAZIONE;
 function perProvenienza(lista, quale) {
   if (quale === 'prenotazione') return lista.filter(ePrenotazione);
   if (quale === 'tutti') return lista;
   return lista.filter((c) => !ePrenotazione(c));
+}
+// La provenienza come etichetta, nella sua colonna (9 dicembre 2026, dal
+// titolare: «un campo da dove proviene, come tag»). Vuota = messo in rubrica
+// dal locale (a mano o da un file); un'altra scritta viene da un CSV.
+function tagProvenienza(c) {
+  const p = String(c.provenienza || '').trim();
+  if (p === DALLA_PRENOTAZIONE) return '<span class="tag-prov prenotazione" title="È entrato in rubrica da solo, prenotando dal bot: negli invii resta fuori finché non lo scegli"><span class="tag-icona">📅 </span>Prenotazione</span>';
+  if (!p) return '<span class="tag-prov locale" title="Messo in rubrica dal locale, a mano o da un file"><span class="tag-icona">🏠 </span>Del locale</span>';
+  return `<span class="tag-prov altro" title="${esc(p)}"><span class="tag-icona">🏷️ </span>${esc(p)}</span>`;
+}
+// Il cellulare italiano a gruppi, solo da leggere: «+39 338 599 3622».
+// Nel database e nella ricerca resta com'è.
+function telefonoDaLeggere(t) {
+  const m = /^\+39(3\d{2})(\d{3})(\d{3,4})$/.exec(String(t || '').replace(/\s+/g, ''));
+  return m ? `+39 ${m[1]} ${m[2]} ${m[3]}` : String(t || '');
 }
 const SEGNO_PROV = '<span class="segno-prov" title="È entrato in rubrica da solo, prenotando dal bot: negli invii resta fuori finché non lo scegli">Prenotazione</span>';
 // Sotto l'elenco dei destinatari: quanti ne restano fuori, e come vederli.
@@ -4393,20 +4432,6 @@ function notaConsenso(dove, lista, canale, quale) {
 function consensoInParole(valore) {
   return valore === 'si' ? 'Sì' : valore === 'no' ? 'No' : 'Non chiesto';
 }
-function segniConsenso(c) {
-  if (c.opt_out) return '';
-  const segno = (canale, icona) => {
-    const v = canale === 'email' ? c.consenso_email : c.consenso_whatsapp;
-    if (canale === 'email' && !c.email) return '';
-    const vale = puoRicevereUI(c, canale);
-    const quando = canale === 'email' ? 'via email' : 'su WhatsApp';
-    const titolo = vale
-      ? (v === 'si' ? `Novità ${quando}: ha detto sì` : `Novità ${quando}: riceve (contatto del locale)`)
-      : (v === 'no' ? `Novità ${quando}: ha detto no` : `Novità ${quando}: non ha ancora detto sì`);
-    return `<span class="segno-cons ${vale ? 'si' : 'no'}" title="${titolo}">${icona}${vale ? '' : '✕'}</span>`;
-  };
-  return segno('email', '✉️') + segno('whatsapp', '💬');
-}
 
 const PER_PAGINA = 100;
 let paginaRubrica = 1;
@@ -4443,10 +4468,11 @@ function disegnaContatti() {
 
   $('#tabella-contatti').innerHTML = visibili.map((c) => `
     <tr${c.opt_out ? ' class="riga-no-consenso"' : ''}>
-      <td>${c.opt_out ? '<span class="segno-no" title="Consenso: No — non riceve messaggi">🚫</span> ' : ''}${esc(c.nome)}<span class="segni-cons">${segniConsenso(c)}</span>${ePrenotazione(c) ? SEGNO_PROV : ''}</td>
+      <td class="rub-nome">${c.opt_out ? `<span class="segno-no" title="${esc(c.opt_out_motivo || 'Consenso: No')} — non riceve messaggi">🚫</span> ` : ''}${esc(c.nome)}<span class="rub-cognome-sotto"> ${esc(c.cognome)}</span><span class="rub-prov-sotto">${tagProvenienza(c)}</span></td>
       <td>${esc(c.cognome)}</td>
-      <td style="word-break:break-all">${esc(c.email)}</td>
-      <td class="rub-tel">${esc(c.telefono)}</td>
+      <td class="rub-email">${esc(c.email)}</td>
+      <td class="rub-tel">${esc(telefonoDaLeggere(c.telefono))}</td>
+      <td class="rub-prov">${tagProvenienza(c)}</td>
       <td class="rub-azioni">
         <button class="btn btn-secondario btn-piccolo" onclick="modifica(${c.id})" title="Modifica contatto">✏️</button>
         <button class="btn btn-rosso btn-piccolo" onclick="elimina(${c.id})" title="Elimina contatto">🗑️</button>
@@ -4762,18 +4788,63 @@ function mostraErroreContatto(testo, campo) {
 function impostaConsenso(val, motivo) {
   const negato = val === 'no';
   $('#c-consenso').value = negato ? 'no' : 'si';
+  $('#c-consenso').dataset.motivo = negato ? (motivo || '') : '';
   const si = $('#toggle-consenso button[data-val="si"]');
   const no = $('#toggle-consenso button[data-val="no"]');
   si.classList.toggle('attivo-si', !negato);
   no.classList.toggle('attivo-no', negato);
   const boxMotivo = $('#c-consenso-motivo');
-  if (negato && motivo) { boxMotivo.textContent = 'Motivo: ' + motivo; boxMotivo.style.display = 'block'; }
+  if (negato && motivo) {
+    boxMotivo.textContent = 'Motivo: ' + motivo
+      + (motivo === MOTIVO_NIENTE_NOVITA ? '. Si è messo su No da solo, e torna Sì da solo quando uno dei due canali torna «Sì».' : '');
+    boxMotivo.style.display = 'block';
+  }
   else { boxMotivo.style.display = 'none'; boxMotivo.textContent = ''; }
 }
 $('#toggle-consenso').addEventListener('click', (e) => {
   const b = e.target.closest('button[data-val]');
-  if (b) impostaConsenso(b.dataset.val);
+  if (b && !b.disabled) impostaConsenso(b.dataset.val);
+  disegnaStatiContatto();
 });
+
+// ⚠️ Niente novità né via email né su WhatsApp = «Consenso: No», da solo
+// (9 dicembre 2026, dal titolare). La stessa regola la tiene il database
+// (`REGOLA_NIENTE_NOVITA` nel server): qui si vede subito, e il Sì si blocca
+// finché i due canali restano «No». Tornato «Sì» uno dei due, il No messo da
+// solo si toglie; uno STOP o un No scelto a mano restano.
+function regolaNienteNovita() {
+  const niente = $('#c-novita-email').value === 'no' && $('#c-novita-whatsapp').value === 'no';
+  const motivo = $('#c-consenso').dataset.motivo || '';
+  if (niente && $('#c-consenso').value !== 'no') impostaConsenso('no', MOTIVO_NIENTE_NOVITA);
+  if (!niente && $('#c-consenso').value === 'no' && motivo === MOTIVO_NIENTE_NOVITA) impostaConsenso('si');
+  $('#toggle-consenso').classList.toggle('bloccato', niente);
+  $('#toggle-consenso').querySelectorAll('button').forEach((b) => { b.disabled = niente; });
+}
+
+// In alto nella scheda: da dove viene e cosa riceve, con le parole dei
+// segni ✉️ 💬 che prima stavano nella tabella. Si ridisegna a ogni cambio.
+let provenienzaAperta = '';
+function disegnaStatiContatto() {
+  const c = {
+    opt_out: $('#c-consenso').value === 'no',
+    provenienza: $('#c-prenotazione').checked ? DALLA_PRENOTAZIONE : (provenienzaAperta === DALLA_PRENOTAZIONE ? '' : provenienzaAperta),
+    consenso_email: $('#c-novita-email').value, consenso_whatsapp: $('#c-novita-whatsapp').value,
+  };
+  const conEmail = Boolean($('#c-email').value.trim());
+  const uno = (canale, icona, dove) => {
+    const v = canale === 'email' ? c.consenso_email : c.consenso_whatsapp;
+    const vale = puoRicevereUI(c, canale);
+    const detto = vale ? (v === 'si' ? 'sì' : 'sì, contatto del locale') : (v === 'no' ? 'ha detto no' : 'non ha ancora detto sì');
+    return `<span class="cli-stato${vale ? '' : ' nessuno'}">${icona} Novità ${dove}: ${detto}</span>`;
+  };
+  $('#c-stati').innerHTML = tagProvenienza(c)
+    + (c.opt_out
+      ? `<span class="cli-stato stop">🚫 Non riceve nessun messaggio</span>`
+      : (conEmail ? uno('email', '✉️', 'via email') : '<span class="cli-stato nessuno">✉️ Senza email</span>') + uno('whatsapp', '💬', 'su WhatsApp'));
+}
+['#c-novita-email', '#c-novita-whatsapp'].forEach((q) => $(q).addEventListener('change', () => { regolaNienteNovita(); disegnaStatiContatto(); }));
+$('#c-prenotazione').addEventListener('change', disegnaStatiContatto);
+$('#c-email').addEventListener('input', disegnaStatiContatto);
 
 // Le novità per canale, nella finestrella (25 novembre 2026): il valore, e
 // sotto da dove viene e quando — «ha detto sì in chat il …», «segnato a mano».
@@ -4795,6 +4866,9 @@ function apriNuovoContatto() {
   $('#form-contatto').reset(); $('#c-id').value = '';
   impostaConsenso('si');
   mostraConsensiNovita({});
+  provenienzaAperta = '';
+  regolaNienteNovita();
+  disegnaStatiContatto();
   $('#form-titolo').textContent = 'Nuovo contatto';
   $('#btn-salva').textContent = 'Aggiungi contatto';
   mostraErroreContatto('');
@@ -4814,6 +4888,9 @@ window.modifica = (id) => {
   mostraConsensiNovita(c);
   $('#form-titolo').textContent = 'Modifica contatto';
   $('#btn-salva').textContent = 'Salva modifiche';
+  provenienzaAperta = String(c.provenienza || '');
+  regolaNienteNovita();
+  disegnaStatiContatto();
   mostraErroreContatto('');
   $('#velo-contatto').classList.add('visibile');
   $('#c-nome').focus();

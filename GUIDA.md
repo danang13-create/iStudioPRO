@@ -172,8 +172,11 @@ Si può disattivare da Impostazioni.
 > rossa «Disattivata» vuol dire che l'hai spenta tu dalle Impostazioni.
 
 ### Rubrica
-I contatti: nome, cognome, email, telefono. La pagina mostra solo la lista, pulita.
-- Ordinabile per **Nome** o **Cognome** cliccando l'intestazione (▲ A→Z, ▼ Z→A)
+I contatti: nome, cognome, email, telefono e **provenienza**. La pagina mostra solo la lista, pulita.
+- **Provenienza**, come etichetta: **📅 Prenotazione** (è entrato da solo prenotando col bot),
+  **🏠 Del locale** (messo da te, a mano o da un file), oppure la scritta del file CSV importato
+- Ordinabile cliccando l'intestazione di ogni colonna (▲ A→Z, ▼ Z→A)
+- Sul telefono il cognome sta accanto al nome e la provenienza sotto
 - 100 contatti per pagina
 - **➕ Aggiungi contatto** apre una finestrella con la scheda vuota
 - **Modifica** apre la stessa finestrella già compilata con tutti i dati del contatto
@@ -210,7 +213,12 @@ Oltre al Consenso Sì / No, ogni contatto ha **«Novità e offerte»**, separato
   Per l'email lo chiede il bot, una volta, dopo la prenotazione: vale solo un «sì» detto, non un
   «ok». Per WhatsApp lo segni tu, quando il cliente te lo dice.
 - **I contatti che hai messo tu** in rubrica ricevono come sempre; un **No** li toglie da quel canale.
-- In Rubrica, accanto al nome: ✉️ e 💬 se riceve via email / su WhatsApp, con ✕ se no.
+- Cosa riceve lo vedi **aprendo il contatto** (✏️): in alto c'è scritto, per email e WhatsApp, se
+  riceve le novità, e si aggiorna mentre cambi.
+- **Se non vuole le novità né via email né su WhatsApp, il Consenso va su «No» da solo** (e il
+  «Sì» resta bloccato). Torna «Sì» da solo appena uno dei due canali torna «Sì, le vuole». Uno
+  STOP, o un «No» messo da te, invece restano. Vale anche per chi scrive NO NEWSLETTER: le
+  prenotazioni col bot continuano, ma non gli arriva più la richiesta di recensione.
 - Negli elenchi dei destinatari chi non può ricevere **non compare**, e sotto c'è scritto quanti sono.
 - In fondo a ogni email c'è un collegamento per uscire: apre WhatsApp con **NO NEWSLETTER** già
   scritto, e il bot lo toglie dalle novità da solo. Le prenotazioni continuano: per fermare
