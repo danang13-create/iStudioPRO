@@ -106,6 +106,8 @@
 .tg-scheda.pieno .tg-sotto, .tg-scheda.quasi .tg-sotto { color: var(--testo); font-weight: 600; }
 .tg-scheda.chiuso { border-color: var(--allarme, #b26a00); background: var(--allarme-fondo, #fff8e6); }
 .tg-scheda.chiuso .tg-num b { color: var(--allarme, #b26a00); }
+/* «Cena · 🚫 sold out»: accanto al nome del servizio pieno. */
+.tg-sold-out { color: var(--giu-testo, #8a1c12); font-weight: 700; text-transform: none; letter-spacing: 0; white-space: nowrap; }
 .tg-cartello { margin: 0 0 10px; font-weight: 600; font-size: .9rem; }
 /* L'avviso «mancano i tavoli»: il numero lo assegna l'operatore, e prima del
    servizio deve sapere quante prenotazioni lo aspettano ancora. */

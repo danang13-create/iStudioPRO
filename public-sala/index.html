@@ -154,7 +154,45 @@
   .stato-giorno-testo span { color: var(--grigio); font-size: .84rem; }
   .stato-giorno.pieno { background: var(--giu-fondo); border-color: var(--giu-bordo); border-left-color: var(--rosso); }
   .stato-giorno.pieno .stato-giorno-testo b, .stato-giorno.pieno .stato-giorno-testo span { color: var(--giu-testo); }
-  @media (max-width: 480px) { .stato-giorno #pieno-giorno { width: 100%; } }
+  /* Pieno un servizio solo: il segno rosso, senza il fondo di «tutto pieno». */
+  .stato-giorno.meta { border-left-color: var(--rosso); }
+  .stato-giorno-tasti { display: flex; flex-wrap: wrap; gap: 8px; }
+  @media (max-width: 480px) { .stato-giorno-tasti { width: 100%; } .stato-giorno-tasti .btn { flex: 1 1 auto; } }
+  /* Il calendario dei giorni pieni: sette colonne, un tasto per giorno. Pieno
+     tutto il giorno = fondo rosso; un servizio solo = bordo rosso e la parola
+     («cena»); scelto = cornice verde e la spunta. Mai il solo colore. */
+  .cal-testa { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; }
+  .cal-testa b { flex: 1; text-align: center; font-size: .95rem; }
+  .cal-nomi, .cal { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
+  /* Sul computer il calendario non si allarga a tutta la scheda: resta un calendario. */
+  .cal-testa, .cal-nomi, .cal { max-width: 560px; }
+  .cal-nomi { margin-bottom: 4px; color: var(--grigio); font-size: .7rem; text-transform: uppercase;
+    letter-spacing: .04em; text-align: center; }
+  .cal-giorno { position: relative; min-height: 54px; padding: 6px 2px; border: 1px solid var(--bordo);
+    border-radius: 10px; background: var(--carta); color: var(--testo); font: inherit; cursor: pointer;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-width: 0; }
+  .cal-n { font-weight: 700; font-size: 1rem; line-height: 1.1; white-space: nowrap; }
+  .cal-n small { font-weight: 600; font-size: .64rem; }
+  .cal-s { font-size: .64rem; line-height: 1.1; color: var(--grigio); min-height: .72rem; white-space: nowrap; }
+  .cal-giorno.oggi { border-color: var(--verde-scuro); box-shadow: inset 0 0 0 1px var(--verde-scuro); }
+  .cal-giorno.pieno { background: var(--giu-fondo); border-color: var(--giu-bordo); color: var(--giu-testo); }
+  .cal-giorno.meta { border: 2px solid var(--rosso); }
+  .cal-giorno.pieno .cal-s, .cal-giorno.meta .cal-s { color: var(--giu-testo); font-weight: 700; }
+  .cal-giorno:disabled { cursor: default; opacity: .45; background: var(--sfondo); }
+  .cal-giorno.scelto { outline: 3px solid var(--verde-scuro); outline-offset: -3px; }
+  .cal-giorno.scelto::after { content: '✓'; position: absolute; top: 1px; right: 4px; font-size: .7rem;
+    font-weight: 700; color: var(--verde-scuro); }
+  .cal-giorno:focus-visible, .cal-scelta:focus-visible { outline: 3px solid var(--testo); outline-offset: 1px; }
+  .cal-azioni { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
+  .cal-cosa { display: inline-flex; border: 1px solid var(--bordo); border-radius: 10px; overflow: hidden; }
+  .cal-scelta { border: 0; background: var(--carta); color: var(--testo); font: inherit; font-size: .9rem;
+    padding: 9px 12px; min-height: 42px; cursor: pointer; }
+  .cal-scelta + .cal-scelta { border-left: 1px solid var(--bordo); }
+  .cal-scelta[aria-checked="true"] { background: var(--verde-scuro); color: #fff; font-weight: 600; }
+  .cal-azioni .btn:disabled { opacity: .5; cursor: default; }
+  @media (max-width: 480px) { .cal-cosa { width: 100%; } .cal-scelta { flex: 1 1 0; padding: 9px 4px; }
+    .cal-azioni > .btn { flex: 1 1 auto; } }
+  .pieni-titolo { margin: 16px 0 8px; font-size: .9rem; }
   .pieni { display: flex; flex-wrap: wrap; gap: 8px; }
   .pieno-voce { display: inline-flex; align-items: center; gap: 10px; padding: 6px 6px 6px 12px;
     border: 1px solid var(--giu-bordo); border-left: 4px solid var(--rosso); background: var(--giu-fondo);
@@ -856,13 +894,16 @@
          tasto sotto; adesso una barra sola, col bordo, sopra i turni: dice se
          il bot prende prenotazioni e ha il tasto per cambiarlo. Rossa quando
          il giorno è pieno. Non c'è nei giorni passati né in quelli di chiusura
-         del locale. L'elenco di tutti i giorni pieni resta in fondo. -->
+         del locale. L'elenco di tutti i giorni pieni resta in fondo.
+         Dal 23 dicembre 2026 i tasti sono per SERVIZIO: in un giorno con
+         pranzo e cena si chiude l'uno, l'altra o tutti e due (li scrive
+         `disegnaTastoPieno`). Con un servizio solo resta un tasto solo. -->
     <div id="pieno-giorno-riga" class="stato-giorno" hidden>
       <div class="stato-giorno-testo">
         <b id="pieno-giorno-titolo"></b>
         <span id="pieno-giorno-sotto"></span>
       </div>
-      <button class="btn btn-secondario btn-piccolo" id="pieno-giorno" type="button"></button>
+      <div class="stato-giorno-tasti" id="pieno-giorno-tasti"></div>
     </div>
     <!-- Com'è messa la giornata, turno per turno: lo disegna
          Turni.disegnaRiepilogo (comune/turni.js), lo stesso della piattaforma.
@@ -879,18 +920,36 @@
 
   <!-- GIORNI PIENI (SOLD OUT). Non è una chiusura: il locale c'è, i posti no.
        Gli stessi giorni della piattaforma («Orari e tavoli»): segnati qui si
-       vedono là, e viceversa. Salvano subito. -->
+       vedono là, e viceversa. Salvano subito.
+       Dal 23 dicembre 2026 è un CALENDARIO (dal titolare: «migliora lato sala
+       la questione di mettere i giorni in sold out»): prima c'era una casella
+       con la data, un giorno alla volta, e sempre tutto il giorno. Adesso si
+       toccano i giorni — anche tanti — si sceglie se tutto il giorno, il
+       pranzo o la cena, e si segnano con un tasto solo. -->
   <div class="card" id="card-pieni">
     <h2 style="margin:0 0 6px">Giorni pieni (sold out)</h2>
-    <p class="conteggio" style="margin:0 0 10px">
-      Su questi giorni il bot risponde «non c'è più posto» e non prende altre prenotazioni.
-      Quelle già prese restano, e da qui se ne possono sempre aggiungere a mano.
+    <p class="conteggio" style="margin:0 0 12px">
+      Tocca i giorni da segnare, scegli cosa, e premi «Segna sold out»: lì il bot risponde
+      «non c'è più posto». Le prenotazioni già prese restano, e da qui se ne possono sempre aggiungere a mano.
     </p>
-    <div class="riga-strumenti" style="margin-bottom:8px">
-      <input type="date" id="pieno-data" style="width:auto" aria-label="Giorno da segnare pieno">
-      <button class="btn btn-secondario btn-piccolo" id="pieno-aggiungi" type="button">Segna pieno</button>
-      <span id="pieno-esito" class="conteggio" role="status"></span>
+    <div class="cal-testa">
+      <button class="btn btn-secondario btn-piccolo" id="cal-prima" type="button" aria-label="Settimane prima">‹</button>
+      <b id="cal-titolo" aria-live="polite"></b>
+      <button class="btn btn-secondario btn-piccolo" id="cal-dopo" type="button" aria-label="Settimane dopo">›</button>
     </div>
+    <div class="cal-nomi" aria-hidden="true"><span>lun</span><span>mar</span><span>mer</span><span>gio</span><span>ven</span><span>sab</span><span>dom</span></div>
+    <div class="cal" id="cal-giorni" role="group" aria-label="I giorni da segnare"></div>
+    <div class="cal-azioni">
+      <div class="cal-cosa" id="cal-cosa" role="radiogroup" aria-label="Cosa segnare">
+        <button type="button" class="cal-scelta" role="radio" aria-checked="true" data-cosa="tutto">Tutto il giorno</button>
+        <button type="button" class="cal-scelta" role="radio" aria-checked="false" data-cosa="pranzo">Pranzo</button>
+        <button type="button" class="cal-scelta" role="radio" aria-checked="false" data-cosa="cena">Cena</button>
+      </div>
+      <button class="btn" id="cal-segna" type="button" disabled>🚫 Segna sold out</button>
+      <button class="btn btn-secondario" id="cal-riapri" type="button" disabled>Riapri</button>
+    </div>
+    <p id="pieno-esito" class="conteggio" role="status" style="margin:10px 0 0"></p>
+    <h3 class="pieni-titolo">Segnati adesso</h3>
     <div id="pieni-elenco" class="pieni"></div>
   </div>
 </main>
@@ -1253,7 +1312,39 @@ function oggiIso() { return new Date().toLocaleDateString('sv-SE'); }
 function giornoDetto(iso) {
   return new Date(iso + 'T12:00:00').toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long' });
 }
-// Il tasto sotto la giornata. Non c'è per un giorno passato (non c'è niente da
+// Cosa c'è scritto nella barra del giorno e quali tasti ha, secondo com'è il
+// giorno. `pieno` è '', 'tutto', 'pranzo' o 'cena'; `servizi` quelli che il
+// locale fa quel giorno. Non tocca la pagina: così si prova da sola.
+// Ogni tasto è [cosa fa ('segna' o 'togli'), su cosa, la scritta].
+const NOME_SERVIZIO = { pranzo: 'il pranzo', cena: 'la cena' };
+function barraDelGiorno(pieno, servizi) {
+  const due = (servizi || []).length > 1;
+  if (!pieno) {
+    return {
+      classe: 'stato-giorno', titolo: 'Il bot prende prenotazioni',
+      sotto: due ? 'Se un servizio è pieno, segnalo: il bot smette di prenotarlo.'
+        : 'Se il giorno è pieno, segnalo: il bot smette di prenotare.',
+      tasti: due ? [['segna', 'pranzo', '🚫 Pranzo'], ['segna', 'cena', '🚫 Cena'], ['segna', 'tutto', '🚫 Tutto il giorno']]
+        : [['segna', 'tutto', '🚫 Segna sold out']],
+    };
+  }
+  // Pieno tutto il giorno — o un servizio solo, in un giorno che ne ha uno.
+  if (pieno === 'tutto' || !due) {
+    return {
+      classe: 'stato-giorno pieno', titolo: '🚫 Sold out',
+      sotto: 'Il bot risponde «non c\'è più posto». Le prenotazioni già prese restano, e se ne aggiungono a mano.',
+      tasti: due ? [['togli', 'pranzo', 'Riapri il pranzo'], ['togli', 'cena', 'Riapri la cena'], ['togli', 'tutto', 'Riapri tutto']]
+        : [['togli', 'tutto', 'Riapri le prenotazioni']],
+    };
+  }
+  const altro = pieno === 'pranzo' ? 'cena' : 'pranzo';
+  return {
+    classe: 'stato-giorno meta', titolo: `🚫 Sold out a ${pieno}`,
+    sotto: `A ${pieno} il bot risponde «non c'è più posto»; a ${altro} prenota ancora. Le prenotazioni già prese restano.`,
+    tasti: [['togli', pieno, `Riapri ${NOME_SERVIZIO[pieno]}`], ['segna', altro, `🚫 Anche ${NOME_SERVIZIO[altro]}`]],
+  };
+}
+// La barra sopra la giornata. Non c'è per un giorno passato (non c'è niente da
 // chiudere) né per una chiusura del locale (quella si toglie dalla piattaforma).
 function disegnaTastoPieno(d) {
   const riga = $('#pieno-giorno-riga');
@@ -1261,69 +1352,203 @@ function disegnaTastoPieno(d) {
   const mostra = !!data && data >= oggiIso() && !(d && d.chiuso);
   riga.hidden = !mostra;
   if (!mostra) return;
-  const b = $('#pieno-giorno');
-  const pieno = !!(d && d.soldOut);
-  b.dataset.pieno = pieno ? '1' : '';
-  riga.className = pieno ? 'stato-giorno pieno' : 'stato-giorno';
-  $('#pieno-giorno-titolo').textContent = pieno ? '🚫 Sold out' : 'Il bot prende prenotazioni';
-  $('#pieno-giorno-sotto').textContent = pieno
-    ? 'Il bot risponde «non c\'è più posto». Le prenotazioni già prese restano, e se ne aggiungono a mano.'
-    : 'Se il giorno è pieno, segnalo: il bot smette di prenotare.';
-  b.textContent = pieno ? 'Riapri le prenotazioni' : '🚫 Segna sold out';
+  // `pieno` dice anche QUALE servizio; `soldOut` da solo è «tutto il giorno».
+  const barra = barraDelGiorno((d && d.pieno) || (d && d.soldOut ? 'tutto' : ''), (d && d.servizi) || []);
+  riga.className = barra.classe;
+  $('#pieno-giorno-titolo').textContent = barra.titolo;
+  $('#pieno-giorno-sotto').textContent = barra.sotto;
+  $('#pieno-giorno-tasti').innerHTML = barra.tasti.map(([fa, cosa, scritta]) =>
+    `<button class="btn btn-secondario btn-piccolo" type="button" data-pieno="${fa}" data-servizio="${cosa}">${sicuro(scritta)}</button>`).join('');
 }
-// Segna o toglie, e ridisegna tutto quello che lo mostra: la giornata, la
-// settimana e l'elenco. ⚠️ L'errore del server si fa LEGGERE: un tasto che non
-// dice niente fa credere di aver chiuso (o riaperto) un giorno.
-async function cambiaPieno(data, pieno) {
-  let r; let d = {};
+// Segna o toglie — un giorno o tanti, tutto il giorno o un servizio — e
+// ridisegna tutto quello che lo mostra: il calendario con l'elenco, la
+// giornata e la settimana. ⚠️ L'errore del server si fa LEGGERE: un tasto che
+// non dice niente fa credere di aver chiuso (o riaperto) un giorno. E si dice
+// QUANTI giorni sono cambiati davvero: quelli saltati tornano col loro motivo.
+async function cambiaPieno(date, pieno, servizio) {
+  const cosa = servizio === 'pranzo' || servizio === 'cena' ? servizio : '';
+  let fatti = 0;
+  const saltati = [];
   try {
-    r = pieno
-      ? await fetch('/api/bot/pieni', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ data }) })
-      : await fetch('/api/bot/pieni/' + encodeURIComponent(data), { method: 'DELETE' });
-    d = await r.json().catch(() => ({}));
-  } catch { return 'Il computer del ristorante non risponde: non è cambiato niente.'; }
-  if (r.status === 401) { sessioneFinita(); return 'Questo tablet è stato disconnesso: rientra e riprova.'; }
-  if (!r.ok) return d.error || 'Non sono riuscito: non è cambiato niente.';
-  disegnaPieni(d.giorni || []);
+    if (pieno) {
+      const r = await fetch('/api/bot/pieni', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ date, servizio: cosa }) });
+      const d = await r.json().catch(() => ({}));
+      if (r.status === 401) { sessioneFinita(); return { errore: 'Questo tablet è stato disconnesso: rientra e riprova.' }; }
+      if (!r.ok) return { errore: d.error || 'Non sono riuscito: non è cambiato niente.' };
+      fatti = (d.fatti || []).length;
+      saltati.push(...(d.saltati || []));
+    } else {
+      for (const data of date) {
+        const r = await fetch('/api/bot/pieni/' + encodeURIComponent(data) + (cosa ? '?servizio=' + cosa : ''), { method: 'DELETE' });
+        const d = await r.json().catch(() => ({}));
+        if (r.status === 401) { sessioneFinita(); return { errore: 'Questo tablet è stato disconnesso: rientra e riprova.' }; }
+        if (r.ok) fatti += 1;
+        else saltati.push({ data, error: d.error || 'Non sono riuscito a riaprirlo.' });
+      }
+    }
+  } catch {
+    return { errore: fatti ? 'Il computer del ristorante ha smesso di rispondere a metà: premi «Aggiorna» e guarda cosa è cambiato.'
+      : 'Il computer del ristorante non risponde: non è cambiato niente.' };
+  }
+  await caricaPieni();
   await caricaGiorno();
   await Planning.carica(opzioniPlanning());
-  return '';
+  if (!fatti) return { errore: saltati.length ? saltati.map((x) => x.error).filter((v, i, t) => t.indexOf(v) === i).join(' ') : 'Non è cambiato niente.' };
+  return { errore: '', fatti, saltati };
 }
-function disegnaPieni(giorni) {
+// Quello che si legge dopo: quanti, e chi è rimasto fuori e perché.
+function esitoDetto(esito, togliere) {
+  const quanti = esito.fatti === 1 ? (togliere ? 'Riaperto 1 giorno.' : 'Segnato 1 giorno.')
+    : `${togliere ? 'Riaperti' : 'Segnati'} ${esito.fatti} giorni.`;
+  const fuori = (esito.saltati || []).map((x) => `${giornoDetto(x.data)} — ${x.error}`);
+  return fuori.length ? `${quanti} Non ${fuori.length === 1 ? 'è cambiato' : 'sono cambiati'}: ${fuori.join(' · ')}` : quanti;
+}
+
+// ---- Il calendario ----
+// Cinque settimane dal lunedì di questa. `calScelti` sono i giorni toccati.
+const CAL_GIORNI = 35;
+const MESI_CORTI = ['gen', 'feb', 'mar', 'apr', 'mag', 'giu', 'lug', 'ago', 'set', 'ott', 'nov', 'dic'];
+function piuGiorniIso(iso, n) {
+  const [a, m, g] = iso.split('-').map(Number);
+  return new Date(a, m - 1, g + n, 12, 0, 0).toLocaleDateString('sv-SE');
+}
+function lunediDi(iso) {
+  const [a, m, g] = iso.split('-').map(Number);
+  return piuGiorniIso(iso, -((new Date(a, m - 1, g, 12, 0, 0).getDay() + 6) % 7));
+}
+let calInizio = lunediDi(oggiIso());
+let calGiorni = [];
+let calCosa = 'tutto';
+const calScelti = new Set();
+// Cosa dice un giorno a parole: è l'etichetta che legge chi non vede lo schermo.
+function giornoACal(g) {
+  const pezzi = [giornoDetto(g.data)];
+  if (g.passato) pezzi.push('passato');
+  else if (g.chiuso) pezzi.push('chiuso');
+  else if (g.pieno === 'tutto') pezzi.push('sold out');
+  else if (g.pieno) pezzi.push('sold out a ' + g.pieno);
+  if (g.prenotazioni) pezzi.push(g.prenotazioni === 1 ? '1 prenotazione' : g.prenotazioni + ' prenotazioni');
+  return pezzi.join(', ');
+}
+function disegnaCalendario() {
+  const fine = piuGiorniIso(calInizio, CAL_GIORNI - 1);
+  const corto = (iso) => new Date(iso + 'T12:00:00').toLocaleDateString('it-IT', { day: 'numeric', month: 'long' });
+  $('#cal-titolo').textContent = `${corto(calInizio)} – ${corto(fine)}`;
+  // Indietro non si va oltre questa settimana: il passato non si segna.
+  $('#cal-prima').disabled = calInizio <= lunediDi(oggiIso());
+  $('#cal-giorni').innerHTML = calGiorni.map((g) => {
+    const scelto = calScelti.has(g.data);
+    const classi = ['cal-giorno', g.oggi ? 'oggi' : '', g.pieno === 'tutto' ? 'pieno' : g.pieno ? 'meta' : '', scelto ? 'scelto' : '']
+      .filter(Boolean).join(' ');
+    const sotto = g.passato ? '' : g.chiuso ? 'chiuso' : g.pieno === 'tutto' ? 'pieno' : g.pieno ? g.pieno
+      : g.prenotazioni ? g.prenotazioni + ' pren.' : '';
+    const numero = +g.data.slice(8);
+    return `<button type="button" class="${classi}" data-cal="${sicuro(g.data)}" aria-pressed="${scelto}"${g.passato || g.chiuso ? ' disabled' : ''}
+      aria-label="${sicuro(giornoACal(g))}"><span class="cal-n">${numero}${numero === 1 ? `<small> ${MESI_CORTI[+g.data.slice(5, 7) - 1]}</small>` : ''}</span><span class="cal-s">${sicuro(sotto)}</span></button>`;
+  }).join('');
+  disegnaAzioniCalendario();
+}
+// I due tasti dicono su quanti giorni agiranno: «Riapri» conta solo i pieni.
+function disegnaAzioniCalendario() {
+  const scelti = calGiorni.filter((g) => calScelti.has(g.data));
+  const pieni = scelti.filter((g) => g.pieno);
+  const quanti = (n) => (n === 1 ? '1 giorno' : n + ' giorni');
+  $('#cal-segna').disabled = !scelti.length;
+  $('#cal-segna').textContent = scelti.length ? `🚫 Segna sold out · ${quanti(scelti.length)}` : '🚫 Segna sold out';
+  $('#cal-riapri').disabled = !pieni.length;
+  $('#cal-riapri').textContent = pieni.length ? `Riapri · ${quanti(pieni.length)}` : 'Riapri';
+}
+const COSA_DETTA = { tutto: 'tutto il giorno', pranzo: 'solo pranzo', cena: 'solo cena' };
+function disegnaPieni(voci) {
   const box = $('#pieni-elenco');
-  if (!giorni.length) { box.innerHTML = '<span class="conteggio">Nessun giorno segnato pieno.</span>'; return; }
-  box.innerHTML = giorni.map((g) => `<span class="pieno-voce">${sicuro(giornoDetto(g))}
-    <button type="button" class="btn btn-secondario btn-piccolo" data-libera="${sicuro(g)}">Togli</button></span>`).join('');
+  if (!voci.length) { box.innerHTML = '<span class="conteggio">Nessun giorno segnato pieno.</span>'; return; }
+  box.innerHTML = voci.map((v) => `<span class="pieno-voce"><span>${sicuro(giornoDetto(v.data))} · ${sicuro(COSA_DETTA[v.pieno] || 'tutto il giorno')}${
+    v.prenotazioni ? ` · ${v.prenotazioni} pren.` : ''}</span>
+    <button type="button" class="btn btn-secondario btn-piccolo" data-libera="${sicuro(v.data)}">Togli</button></span>`).join('');
 }
 async function caricaPieni() {
   let d;
-  try { d = await (await fetch('/api/bot/pieni')).json(); } catch { return; }
-  if (d && Array.isArray(d.giorni)) disegnaPieni(d.giorni);
+  try { d = await (await fetch(`/api/bot/pieni?dal=${calInizio}&giorni=${CAL_GIORNI}`)).json(); } catch { return; }
+  if (!d || d.error) return;
+  // L'elenco: `voci` dice anche cosa è pieno; `giorni` da solo è un programma
+  // non ancora aggiornato, e allora sono tutti «tutto il giorno».
+  disegnaPieni(Array.isArray(d.voci) ? d.voci : (d.giorni || []).map((data) => ({ data, pieno: 'tutto' })));
+  if (Array.isArray(d.calendario)) {
+    calGiorni = d.calendario;
+    // Un giorno scelto che nel frattempo è passato o è stato chiuso non resta scelto.
+    for (const iso of [...calScelti]) {
+      const g = calGiorni.find((x) => x.data === iso);
+      if (g && (g.passato || g.chiuso)) calScelti.delete(iso);
+    }
+    disegnaCalendario();
+  }
 }
-const CHIEDI_PIENO = (data) => `Segnare pieno ${giornoDetto(data)}?\n\nIl bot risponderà «non c'è più posto» a chi chiede quel giorno. Le prenotazioni già prese restano.`;
-const CHIEDI_RIAPRI = (data) => `Togliere il sold out di ${giornoDetto(data)}?\n\nIl bot ricomincia a prendere prenotazioni per quel giorno.`;
-$('#pieno-giorno').addEventListener('click', async () => {
+// La domanda prima di cambiare: un giorno si nomina nella domanda, tanti si
+// elencano sotto (i primi otto, poi «e altri…»).
+const quantiGiorni = (date) => (date.length === 1 ? giornoDetto(date[0]) : `${date.length} giorni`);
+const elencoSotto = (date) => (date.length === 1 ? ''
+  : '\n\n' + date.slice(0, 8).map((x) => '• ' + giornoDetto(x)).join('\n') + (date.length > 8 ? `\n• e altri ${date.length - 8}` : ''));
+const A_SERVIZIO = (servizio) => (servizio === 'pranzo' || servizio === 'cena' ? ` a ${servizio}` : '');
+const CHIEDI_PIENO = (date, servizio) => `Segnare sold out${A_SERVIZIO(servizio)} ${quantiGiorni(date)}?${elencoSotto(date)}\n\nIl bot risponderà «non c'è più posto»${A_SERVIZIO(servizio)} a chi chiede ${date.length === 1 ? 'quel giorno' : 'quei giorni'}. Le prenotazioni già prese restano.`;
+const CHIEDI_RIAPRI = (date, servizio) => `Togliere il sold out${A_SERVIZIO(servizio)} di ${quantiGiorni(date)}?${elencoSotto(date)}\n\nIl bot ricomincia a prendere prenotazioni${A_SERVIZIO(servizio)}.`;
+// I tasti della barra del giorno.
+$('#pieno-giorno-tasti').addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-pieno]');
   const data = $('#giorno').value;
-  const togliere = $('#pieno-giorno').dataset.pieno === '1';
-  if (!data || !confirm(togliere ? CHIEDI_RIAPRI(data) : CHIEDI_PIENO(data))) return;
-  const errore = await cambiaPieno(data, !togliere);
-  if (errore) { alert(errore); return; }
-  toast(togliere ? 'Sold out tolto' : 'Giorno segnato pieno');
+  if (!b || !data) return;
+  const togliere = b.dataset.pieno === 'togli';
+  const servizio = b.dataset.servizio;
+  if (!confirm(togliere ? CHIEDI_RIAPRI([data], servizio) : CHIEDI_PIENO([data], servizio))) return;
+  const esito = await cambiaPieno([data], !togliere, servizio);
+  if (esito.errore) { alert(esito.errore); return; }
+  toast(togliere ? `Sold out tolto${A_SERVIZIO(servizio)}` : `Segnato sold out${A_SERVIZIO(servizio)}`);
 });
-$('#pieno-aggiungi').addEventListener('click', async () => {
-  const data = $('#pieno-data').value;
-  const esito = $('#pieno-esito');
-  if (!data) { esito.textContent = 'Scegli prima un giorno.'; return; }
-  if (!confirm(CHIEDI_PIENO(data))) return;
-  const errore = await cambiaPieno(data, true);
-  esito.textContent = errore || 'Segnato.';
-  if (!errore) $('#pieno-data').value = '';
+// Il calendario: si tocca un giorno per sceglierlo, si ritocca per lasciarlo.
+$('#cal-giorni').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-cal]');
+  if (!b || b.disabled) return;
+  if (calScelti.has(b.dataset.cal)) calScelti.delete(b.dataset.cal); else calScelti.add(b.dataset.cal);
+  b.classList.toggle('scelto', calScelti.has(b.dataset.cal));
+  b.setAttribute('aria-pressed', calScelti.has(b.dataset.cal));
+  $('#pieno-esito').textContent = '';
+  disegnaAzioniCalendario();
 });
+$('#cal-cosa').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-cosa]');
+  if (!b) return;
+  calCosa = b.dataset.cosa;
+  for (const x of document.querySelectorAll('#cal-cosa [data-cosa]')) x.setAttribute('aria-checked', x === b);
+});
+// Sfogliando, i giorni scelti che escono dalla vista si lasciano: non si segna
+// quello che non si vede.
+async function sfogliaCalendario(verso) {
+  calInizio = piuGiorniIso(calInizio, verso * CAL_GIORNI);
+  if (calInizio < lunediDi(oggiIso())) calInizio = lunediDi(oggiIso());
+  calScelti.clear();
+  $('#pieno-esito').textContent = '';
+  await caricaPieni();
+}
+$('#cal-prima').addEventListener('click', () => sfogliaCalendario(-1));
+$('#cal-dopo').addEventListener('click', () => sfogliaCalendario(1));
+async function daCalendario(togliere) {
+  const esitoEl = $('#pieno-esito');
+  const scelti = calGiorni.filter((g) => calScelti.has(g.data) && (!togliere || g.pieno)).map((g) => g.data);
+  if (!scelti.length) { esitoEl.textContent = 'Tocca prima uno o più giorni nel calendario.'; return; }
+  if (!confirm(togliere ? CHIEDI_RIAPRI(scelti, calCosa) : CHIEDI_PIENO(scelti, calCosa))) return;
+  const esito = await cambiaPieno(scelti, !togliere, calCosa);
+  if (esito.errore) { esitoEl.textContent = '⚠️ ' + esito.errore; return; }
+  calScelti.clear();
+  disegnaCalendario();
+  esitoEl.textContent = esitoDetto(esito, togliere);
+}
+$('#cal-segna').addEventListener('click', () => daCalendario(false));
+$('#cal-riapri').addEventListener('click', () => daCalendario(true));
 $('#pieni-elenco').addEventListener('click', async (e) => {
   const b = e.target.closest('[data-libera]');
-  if (!b || !confirm(CHIEDI_RIAPRI(b.dataset.libera))) return;
-  const errore = await cambiaPieno(b.dataset.libera, false);
-  $('#pieno-esito').textContent = errore || 'Tolto.';
+  if (!b || !confirm(CHIEDI_RIAPRI([b.dataset.libera], 'tutto'))) return;
+  const esito = await cambiaPieno([b.dataset.libera], false, 'tutto');
+  $('#pieno-esito').textContent = esito.errore ? '⚠️ ' + esito.errore : 'Tolto.';
 });
 
 function disegnaAttese(attese) {

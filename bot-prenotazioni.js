@@ -321,6 +321,9 @@ function preparaDatabase(db) {
   // «chiusura» o «pieno». Le righe già scritte sono chiusure: è quello che
   // voleva dire questa tabella prima che il sold out esistesse.
   try { db.exec("ALTER TABLE bot_chiusure ADD COLUMN tipo TEXT NOT NULL DEFAULT 'chiusura'"); } catch {}
+  // Il sold out di UN servizio solo (23 dicembre 2026): 'pranzo' o 'cena'.
+  // Vuoto vuol dire tutto il giorno, cioè quello che voleva dire fino a qui.
+  try { db.exec("ALTER TABLE bot_chiusure ADD COLUMN servizio TEXT NOT NULL DEFAULT ''"); } catch {}
 
   // ⚠️ Gli altri due agganci della persona: l'indirizzo della chat e il numero
   // lasciato come contatto. Senza indice, `dovePersona` — `chat_id IN (…) OR
@@ -1263,6 +1266,9 @@ const PREDEFINITI = {
   bot_t_conferma: '✅ Fatto, {nome}: il tavolo è tuo!\n\nPer qualsiasi imprevisto scrivimi pure qui, anche per spostarlo o annullarlo.\n\nA presto da {locale} ✨',
   bot_t_rinuncia: 'Nessun problema, non ho prenotato niente 👍\n\nQuando vuoi, sono qui. Speriamo di vederti presto da {locale} ✨',
   bot_t_lasciato: 'Va bene, non ho toccato niente: la tua prenotazione resta com\'era. ✨',
+  // «Arriviamo in ritardo», da chi ha un tavolo oggi. ⚠️ Non promette che il
+  // tavolo aspetta: dice che l'avviso è arrivato in sala, che è vero.
+  bot_t_ritardo: 'Grazie di averci avvisato 🙏\nL\'ho scritto sulla tua prenotazione di oggi alle {ora}: in sala lo vedono subito.\nSe cambia qualcos\'altro, scrivimi pure qui.',
   bot_t_ricominciamo: 'Se preferisci, scrivi OPERATORE e ti passo una persona del ristorante, oppure RICOMINCIA per ripartire da capo.',
   // Dal secondo «non ho capito» di fila: non la stessa domanda una terza
   // volta, ma «riscrivilo», con un esempio adatto alla domanda ({esempio}).
@@ -1430,16 +1436,52 @@ function interpretaPersone(testo, adesso = new Date()) {
   // operatore»): vedi «senzaLeDate».
   const t = senzaLeDate(senzaOre, adesso).trim();
   if (!t) return null;
+  // ⚠️ «Due coppie» sono QUATTRO (23 dicembre 2026): il «due» veniva preso
+  // per il numero di persone, e il tavolo era per due. Solo se è tutto lì:
+  // «due coppie e un bimbo» non lo si indovina.
+  const coppie = t.replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim()
+    .match(/^(?:siamo |saremo |per )?(?:in )?(\d|due|tre|quattro|cinque) coppie$/);
+  if (coppie) return 2 * (parseInt(coppie[1], 10) || NUMERI_A_PAROLE[coppie[1]]);
   const cifre = t.match(/\b(\d{1,2})\b/);
   if (cifre) {
     const n = parseInt(cifre[1], 10);
     return n >= 1 && n <= 50 ? n : null;
   }
-  if (/\buna\s+person[ae]\b/.test(t)) return 1;
+  // ⚠️ «Parlo con una persona?» era UNA persona (23 dicembre 2026): il bot
+  // rispondeva «Quale giorno preferisci?» a chi chiedeva di parlare con
+  // qualcuno. «Con una persona», «a una persona», «una persona vera» non sono
+  // un numero: sono la richiesta di un essere umano.
+  if (/\buna\s+person[ae]\b/.test(t)) {
+    return /\b(?:con|a|ad)\s+una\s+person[ae]\b|\buna\s+person[ae]\s+(?:vera|reale|umana|in carne|fisica|del (?:locale|ristorante))\b/.test(t) ? null : 1;
+  }
   for (const [parola, valore] of Object.entries(NUMERI_A_PAROLE)) {
     if (parola === 'sei' && !seiComeNumero(t)) continue;
     if (new RegExp(`(^|\\W)${parola}(\\W|$)`).test(t)) return valore;
   }
+  return personeSenzaNumero(t);
+}
+
+// ⚠️ Le persone dette SENZA un numero (23 dicembre 2026): «io e mia moglie»,
+// «una coppia», «da solo». Alla domanda «per quante persone?» sono risposte
+// chiarissime, e il bot diceva «non ho capito» — due volte, e poi passava a una
+// persona del locale. Si accettano SOLO le forme che non lasciano dubbi:
+//   • «da solo», «solo io»                          → 1
+//   • «una coppia», «in coppia», «noi due»          → 2
+//   • «io e UNA persona» («io e mia moglie», «io e un amico») → 2
+// «Io, mia moglie e i suoceri», «io e i miei», «io e gli amici» restano fuori
+// apposta: lì il numero non c'è, e indovinarlo è peggio che chiederlo. Per
+// questo «io e…» vale solo se è TUTTO il messaggio, e la persona è una sola.
+const UNA_PERSONA_CARA = '(?:(?:mia|la mia) (?:moglie|ragazza|fidanzata|compagna|mamma|madre|figlia|sorella|amica|collega|nonna|zia|socia|signora|meta|dolce meta)'
+  + '|(?:mio|il mio) (?:marito|ragazzo|fidanzato|compagno|papa|padre|figlio|fratello|amico|collega|nonno|zio|socio)'
+  + '|(?:un|un mio|una|una mia|un\'|l\'altro|un altro|un\'altra) ?(?:amico|amica|collega|cliente|ospite|persona|altra persona|parente)'
+  + '|lei|lui)';
+const IO_E_UNO = new RegExp(`^(?:siamo |saremo |saremmo |veniamo |verremo |per )?(?:(?:solo|soltanto) )?(?:io e|me e|io con|io piu) ${UNA_PERSONA_CARA}$`);
+function personeSenzaNumero(t) {
+  const x = String(t || '').replace(/[^a-z'\s]/g, ' ').replace(CORTESIA, ' ').replace(/\s+/g, ' ').trim();
+  if (!x) return null;
+  if (/^(?:(?:sono|vengo|verro|saro|per) )?da sol[oa]$|^(?:sono|vengo|verro|saro) sol[oa]$|^(?:solo|soltanto) io$|^io (?:da )?sol[oa]$|^solo (?:per )?me$/.test(x)) return 1;
+  if (/^(?:(?:siamo|saremo|veniamo|per) )?(?:una|in|la) coppia$|^(?:siamo |saremo |solo )?noi due$/.test(x)) return 2;
+  if (IO_E_UNO.test(x)) return 2;
   return null;
 }
 
@@ -3301,12 +3343,30 @@ function personeMassimeBot(db, cfg) {
 // cliente deve sapere quale dei due motivi, o dirà «siamo chiusi» a chi ha
 // trovato il locale pieno.
 function giornoBloccato(db, iso) {
-  return db.prepare('SELECT data, tipo, motivo FROM bot_chiusure WHERE data = ?').get(iso) || null;
+  return db.prepare('SELECT data, tipo, motivo, servizio FROM bot_chiusure WHERE data = ?').get(iso) || null;
 }
 
-// Bloccato per qualunque motivo: è questo che toglie il giorno dalle proposte.
+// ⚠️ IL SOLD OUT DI UN SERVIZIO SOLO (23 dicembre 2026, dal titolare:
+// «migliora lato sala la questione di mettere i giorni in sold out»). Fino a
+// qui un giorno era pieno tutto o niente: per chiudere la cena del sabato si
+// perdevano anche le prenotazioni del pranzo. Adesso la riga può dire quale
+// servizio è pieno ('pranzo' o 'cena'); vuoto resta «tutto il giorno».
+// Di una riga dice cosa è pieno: '' (niente, o è una chiusura), 'tutto',
+// 'pranzo', 'cena'.
+function pienoDellaRiga(riga) {
+  if (!riga || riga.tipo !== 'pieno') return '';
+  return SERVIZI.includes(riga.servizio) ? riga.servizio : 'tutto';
+}
+function servizioPieno(db, iso) {
+  return pienoDellaRiga(giornoBloccato(db, iso));
+}
+
+// Bloccato TUTTO IL GIORNO, per qualunque motivo: è questo che toglie il
+// giorno dalle proposte. Un giorno col solo pranzo pieno non è bloccato: la
+// cena si prenota (vedi `turniDisponibili`, che toglie gli orari del servizio).
 function eBloccato(db, iso) {
-  return !!giornoBloccato(db, iso);
+  const r = giornoBloccato(db, iso);
+  return !!r && !['pranzo', 'cena'].includes(pienoDellaRiga(r));
 }
 
 // Chiuso davvero. Il sold out NON è una chiusura: il locale c'è, i posti no.
@@ -3315,9 +3375,9 @@ function eChiuso(db, iso) {
   return !!r && r.tipo !== 'pieno';
 }
 
+// Pieno TUTTO IL GIORNO. Per un servizio solo si chiede a `servizioPieno`.
 function ePieno(db, iso) {
-  const r = giornoBloccato(db, iso);
-  return !!r && r.tipo === 'pieno';
+  return servizioPieno(db, iso) === 'tutto';
 }
 
 // I giorni segnati pieni, dall'oggi in avanti. I passati non si mostrano e non
@@ -3327,15 +3387,85 @@ function giorniPieni(db, adesso = new Date()) {
     .all(comeData(adesso)).map((r) => r.data);
 }
 
-function segnaPieno(db, iso) {
-  db.prepare("INSERT INTO bot_chiusure (data, tipo, motivo) VALUES (?, 'pieno', '') "
-    + "ON CONFLICT(data) DO UPDATE SET tipo = 'pieno'").run(iso);
+// I servizi che il locale fa in quel giorno, pranzo prima della cena.
+function serviziDelGiorno(cfg, iso) {
+  const fatti = new Set(turniDelGiorno(cfg, iso).map((t) => servizioDellOra(cfg, iso, t)));
+  return SERVIZI.filter((s) => fatti.has(s));
+}
+
+// Un giorno come lo guarda chi deve decidere se segnarlo pieno: se è aperto,
+// che servizi ha, cos'è già pieno ('', 'tutto', 'pranzo', 'cena') e quanta
+// gente c'è dentro. È la voce del calendario della sala e dell'elenco dei
+// giorni pieni: una lettura sola, così le due cose non si contraddicono.
+function giornoPerIlSoldOut(db, cfg, iso, oggi) {
+  const blocco = giornoBloccato(db, iso);
+  const servizi = serviziDelGiorno(cfg, iso);
+  const righe = db.prepare(
+    'SELECT persone FROM prenotazioni WHERE data = ? AND fuori_sala = 0 AND stato IN ' + dentro(STATI_VIVI)
+  ).all(iso);
+  return {
+    data: iso,
+    passato: iso < oggi,
+    oggi: iso === oggi,
+    chiuso: !servizi.length || (!!blocco && blocco.tipo !== 'pieno'),
+    servizi,
+    pieno: pienoDellaRiga(blocco),
+    prenotazioni: righe.length,
+    coperti: righe.reduce((n, r) => n + r.persone, 0),
+  };
+}
+
+// I giorni pieni da oggi in avanti, ognuno con COSA è pieno e quanta gente ha
+// dentro: per chi li deve mostrare. `giorniPieni` resta per le sole date.
+function vociPiene(db, cfg, adesso = new Date()) {
+  const oggi = comeData(adesso);
+  return giorniPieni(db, adesso).map((iso) => giornoPerIlSoldOut(db, cfg, iso, oggi));
+}
+
+// `quanti` giorni di fila da `dal`: il calendario su cui la sala tocca i
+// giorni da segnare.
+function calendarioPieni(db, cfg, dal, quanti, adesso = new Date()) {
+  const oggi = comeData(adesso);
+  const [a, mese, g] = String(dal).split('-').map(Number);
+  const giorni = [];
+  for (let i = 0; i < quanti; i++) {
+    giorni.push(giornoPerIlSoldOut(db, cfg, comeData(new Date(a, mese - 1, g + i, 12, 0, 0)), oggi));
+  }
+  return giorni;
+}
+
+// Segna pieno un giorno, o un suo servizio ('pranzo', 'cena'; vuoto o 'tutto'
+// = tutto il giorno). Restituisce cosa è pieno DOPO, e `cambiato` dice se è
+// successo qualcosa: segnare la cena di un giorno già pieno tutto non cambia
+// niente, e chi ha premuto lo deve sapere.
+// ⚠️ I due servizi segnati uno dopo l'altro diventano «tutto il giorno»: è la
+// stessa cosa, e così la si toglie con un gesto solo.
+function segnaPieno(db, iso, servizio = '') {
+  const chiesto = SERVIZI.includes(servizio) ? servizio : 'tutto';
+  const prima = servizioPieno(db, iso);
+  const dopo = prima === 'tutto' || chiesto === 'tutto' || (prima && prima !== chiesto) ? 'tutto' : chiesto;
+  db.prepare("INSERT INTO bot_chiusure (data, tipo, motivo, servizio) VALUES (?, 'pieno', '', ?) "
+    + "ON CONFLICT(data) DO UPDATE SET tipo = 'pieno', servizio = excluded.servizio")
+    .run(iso, dopo === 'tutto' ? '' : dopo);
+  return { servizio: dopo, cambiato: dopo !== prima };
 }
 
 // ⚠️ Si toglie SOLO se era un sold out. Una chiusura per ferie non deve
 // sparire perché qualcuno ha scritto «sold out no» sul giorno sbagliato.
-function togliPieno(db, iso) {
-  return db.prepare("DELETE FROM bot_chiusure WHERE data = ? AND tipo = 'pieno'").run(iso).changes > 0;
+// Con un servizio si riapre solo quello: di un giorno pieno tutto resta pieno
+// l'altro. Vero se è cambiato qualcosa.
+function togliPieno(db, iso, servizio = '') {
+  const prima = servizioPieno(db, iso);
+  if (!prima) return false;
+  if (!SERVIZI.includes(servizio)) {
+    return db.prepare("DELETE FROM bot_chiusure WHERE data = ? AND tipo = 'pieno'").run(iso).changes > 0;
+  }
+  if (prima === servizio) {
+    return db.prepare("DELETE FROM bot_chiusure WHERE data = ? AND tipo = 'pieno'").run(iso).changes > 0;
+  }
+  if (prima !== 'tutto') return false;   // era pieno l'altro: questo era già aperto
+  const altro = servizio === 'pranzo' ? 'cena' : 'pranzo';
+  return db.prepare("UPDATE bot_chiusure SET servizio = ? WHERE data = ? AND tipo = 'pieno'").run(altro, iso).changes > 0;
 }
 
 // I turni di quel giorno dove ci stanno `persone`, già filtrati per preavviso.
@@ -3345,10 +3475,15 @@ function togliPieno(db, iso) {
 // tavolo e vuole solo spostarlo di un turno non è come chi prenota all'ultimo
 // momento — il locale lo aspettava comunque.
 function turniDisponibili(db, cfg, iso, persone, adesso, opzioni = {}) {
-  if (eBloccato(db, iso)) return [];
+  const blocco = giornoBloccato(db, iso);
+  const pieno = pienoDellaRiga(blocco);
+  // Chiuso, o pieno tutto il giorno: niente da proporre.
+  if (blocco && !SERVIZI.includes(pieno)) return [];
   // Con un'esperienza scelta valgono solo gli orari del servizio in cui vale
   // quel giorno: il business lunch non si propone il sabato sera.
-  const turni = turniAmmessi(cfg, iso, opzioni.esperienza, turniDelGiorno(cfg, iso));
+  // Con un servizio solo segnato pieno si tolgono i SUOI orari: l'altro resta.
+  const turni = turniAmmessi(cfg, iso, opzioni.esperienza, turniDelGiorno(cfg, iso))
+    .filter((t) => !pieno || servizioDellOra(cfg, iso, t) !== pieno);
   if (!turni.length) return [];
   const oggi = comeData(adesso);
   const preavviso = opzioni.senzaPreavviso ? 0 : num(cfg.bot_preavviso_ore, 2) * 60;
@@ -5826,25 +5961,48 @@ function raggruppaPersone(righe, massimo, adesso = new Date(), haDettoStop = nul
   // numero dall'altra. Si uniscono invece i gruppi che condividono ANCHE UNA
   // SOLA faccia — è la stessa catena della scheda, letta sulle righe già in
   // mano invece che sull'archivio.
+  // ⚠️ L'INDICE «di chi è questa faccia» (23 dicembre 2026). Prima, per ogni
+  // riga si ripassavano TUTTI i gruppi già fatti a cercare chi ne toccava una
+  // faccia: con cinque anni di archivio (ventimila righe, novemila persone)
+  // l'elenco dei clienti ci metteva quasi tre secondi ad aprirsi, e con lui
+  // il file CSV. Adesso ogni faccia sa già a quale gruppo appartiene, e si
+  // guarda quella. Il risultato è lo stesso, voce per voce e nello stesso
+  // ordine: `posto` è l'ordine in cui i gruppi sono nati, quello in cui prima
+  // li si incontrava ripassandoli.
   const gruppi = [];
+  const diChi = new Map();
   for (const r of righe) {
     const facce = new Set(chiaviStoriche(r));
     if (emailChiave(r)) facce.add('email:' + emailChiave(r));
-    const tocca = gruppi.filter((g) => [...facce].some((f) => g.facce.has(f)));
-    if (!tocca.length) { gruppi.push({ facce, righe: [r] }); continue; }
+    const tocca = [];
+    for (const f of facce) {
+      const g = diChi.get(f);
+      if (g && !tocca.includes(g)) tocca.push(g);
+    }
+    if (!tocca.length) {
+      const nuovo = { facce, righe: [r], posto: gruppi.length };
+      gruppi.push(nuovo);
+      for (const f of facce) diChi.set(f, nuovo);
+      continue;
+    }
     // Se ne tocca più d'uno erano già la stessa persona senza saperlo: si
     // fondono, se no resterebbero due voci che si sdoppiano a ogni ricerca.
+    // Resta il più vecchio dei gruppi toccati, come è sempre stato.
+    tocca.sort((a, b) => a.posto - b.posto);
     const primo = tocca[0];
-    for (const f of facce) primo.facce.add(f);
+    for (const f of facce) { primo.facce.add(f); diChi.set(f, primo); }
     primo.righe.push(r);
     for (const altro of tocca.slice(1)) {
-      for (const f of altro.facce) primo.facce.add(f);
+      // ⚠️ Le facce del gruppo assorbito passano al primo ANCHE nell'indice:
+      // sennò la prossima riga con una di quelle facce finirebbe in un gruppo
+      // che non c'è più, e la persona sparirebbe dall'elenco.
+      for (const f of altro.facce) { primo.facce.add(f); diChi.set(f, primo); }
       primo.righe.push(...altro.righe);
-      gruppi.splice(gruppi.indexOf(altro), 1);
+      altro.fuso = true;
     }
   }
   // La riga senza nessun aggancio non si fonde con niente: resta una voce sua.
-  return gruppi.slice(0, massimo).map(({ righe: g }) => {
+  return gruppi.filter((g) => !g.fuso).slice(0, massimo).map(({ righe: g }) => {
     // Il nome è di chi ha scritto per sé, non l'ultimo passato di lì: se il
     // figlio ha prenotato per la madre senza lasciarne il numero, la voce
     // resta intestata al figlio.
@@ -6151,7 +6309,8 @@ function reportPrenotazioni(db, cfg, dal, al) {
   for (let i = 0; i < giorni; i++) {
     const iso = comeData(piuGiorni(new Date(dal + 'T12:00:00'), i));
     const turni = turniDelGiorno(cfg, iso);
-    if (ePieno(db, iso)) pieniConta += 1;
+    // Anche col sold out di un servizio solo: quel giorno si è riempito.
+    if (servizioPieno(db, iso)) pieniConta += 1;
     if (iso < daContare || !turni.length || eBloccato(db, iso)) continue;
     apertiConta += 1;
     possibili += Math.max(perTurnoCfg, 0) * giriDelGiorno(cfg, iso);
@@ -6162,8 +6321,13 @@ function reportPrenotazioni(db, cfg, dal, al) {
   const chiaveCliente = (r) => String(r.email || '').trim().toLowerCase()
     || numeroConfrontabile(r.telefono_contatto || r.telefono)
     || String(r.chat_id || '') || `riga:${r.id}`;
+  // ⚠️ Solo le colonne che fanno la chiave (23 dicembre 2026): qui passa TUTTO
+  // l'archivio di prima del periodo, e con `SELECT *` cinque anni di righe
+  // intere — note, importi, date — venivano lette per guardarne quattro campi.
+  // Era più di metà del tempo che il report ci metteva ad aprirsi.
   const prima = new Set(
-    db.prepare('SELECT * FROM prenotazioni WHERE data < ?').all(dal).map(chiaveCliente)
+    db.prepare('SELECT id, email, telefono_contatto, telefono, chat_id FROM prenotazioni WHERE data < ?')
+      .all(dal).map(chiaveCliente)
   );
   const clienti = new Set(vive.map(chiaveCliente));
   let diRitorno = 0;
@@ -6407,6 +6571,46 @@ const PAROLE_NUOVA = /^(nuova|nuovaprenotazione|nuova prenotazione|aggiungi|pren
 // che il bot dice ai clienti, chi sta in sala la legge tutto il giorno e
 // prima o poi la scrive. Farla rimbalzare sarebbe una distinzione che
 // esiste solo nella testa di chi ha scritto il programma.
+// ⚠️ Quello che si dice PRIMA del verbo, chiedendo di disdire o di spostare
+// (23 dicembre 2026). Prima passavano solo «vorrei», «voglio», «posso»,
+// «puoi»: «devo disdire», «purtroppo dobbiamo annullare», «buonasera, dovrei
+// spostare» ricevevano il ricordino («scrivi CAMBIA, CANCELLA o NUOVA») — e
+// il «sì» che veniva dopo si sentiva rispondere «Va bene! Resto qui», che a
+// chi voleva disdire sembra una disdetta fatta. Il tavolo restava suo, e in
+// sala lo si aspettava.
+const PRIMA_DEL_VERBO = '(?:(?:buongiorno|buonasera|buon pomeriggio|salve|ciao|scusa|scusate|scusami|scusatemi|purtroppo|mi dispiace(?: ma)?|per favore|per cortesia'
+  + '|vorrei|vorremmo|voglio|vogliamo|volevo|volevamo|posso|possiamo|potrei|potremmo|puoi|potete|potreste'
+  + '|devo|dobbiamo|dovrei|dovremmo|mi tocca|ci tocca|sono costrett[oa] a|siamo costretti a'
+  + '|ho bisogno di|abbiamo bisogno di|avrei bisogno di|e possibile|si puo|si|la|lo)[ ,]+)*';
+const CHIEDE_DI_DISDIRE = new RegExp(`^${PRIMA_DEL_VERBO}(annull\\w*|disdi\\w*|disdett\\w*|cancell\\w*)\\b`);
+const CHIEDE_DI_SPOSTARE = new RegExp(`^${PRIMA_DEL_VERBO}(spost\\w*|rimand\\w*|postici?p\\w*|anticip\\w*|cambia\\w* (?:giorno|ora|orario|prenotazione))\\b`);
+// «Non riusciamo più a venire», «non possiamo venire», «non veniamo più»: è
+// una disdetta detta senza il verbo. Vale solo per chi un tavolo ce l'ha, e
+// porta alla DOMANDA («la annullo?»), mai all'annullo.
+const NON_VIENE_PIU = new RegExp('\\bnon (?:riesco|riusciamo|riusciro|riusciremo|posso|possiamo|potro|potremo|ce la faccio|ce la facciamo)'
+  + '(?: piu| proprio)? (?:a )?(?:venire|esserci|passare)\\b|\\bnon (?:vengo|veniamo|verro|verremo) piu\\b');
+
+// ⚠️ «Arriviamo in ritardo» (23 dicembre 2026). Chi ha un tavolo OGGI e avvisa
+// che tarda riceveva il ricordino — «Cosa vuoi fare? CAMBIA, CANCELLA,
+// NUOVA» — che non c'entra niente, e in sala non lo sapeva nessuno. Adesso la
+// frase si scrive sulla sua prenotazione (la vede chi è in sala) e i
+// responsabili ricevono l'avviso. Il bot NON promette che il tavolo aspetta:
+// dice che l'ha riferito, che è quello che ha fatto.
+const DICE_CHE_TARDA = new RegExp('\\britard(?:o|i|iamo|eremo|ero|are)\\b'
+  + '|\\b(?:facciamo|faccio|faremo|faro|arriviamo|arrivo|arriveremo|arrivero|siamo|sono|veniamo|verremo) (?:un (?:po|pochino|attimo) )?(?:piu )?tardi\\b'
+  + '|\\btard(?:iamo|eremo|o|ero)\\b|\\b(?:bloccat[oi]|imbottigliat[oi]|fermi|fermo) (?:nel|in) (?:traffico|coda|autostrada|tangenziale)\\b'
+  + '|\\b(?:arriviamo|arrivo|arriveremo|arrivero|siamo li|ci siamo|saremo li) (?:tra|fra|in) (?:\\d+|un|una|dieci|venti|cinque|quindici|mezz) ?(?:minut|min\\b|or[ae]\\b|quarto|oretta)');
+function diceCheTarda(testo) {
+  const t = normalizza(testo).replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+  // «Possiamo arrivare più tardi?» è una domanda sull'orario: la guarda chi
+  // sposta. E «siete in ritardo con…» non parla di lui.
+  if (!t || /\b(?:siete|sei|eravate) in ritardo\b/.test(t)) return false;
+  // Un orario e basta («arriviamo alle 20:30») è la richiesta di spostare
+  // l'ora: la guarda «soloUnOrario», che propone il turno.
+  if (soloUnOrario(testo)) return false;
+  return DICE_CHE_TARDA.test(t);
+}
+
 const PAROLE_ANNULLA_PRENOTAZIONE = /^(?:annulla|cancella)\s+prenotazione(?:\s+(.+))?$/i;
 
 // La parola secca che il bot suggerisce: «CAMBIA», al massimo «cambiare la
@@ -7359,9 +7563,22 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
   // Prima di contare un errore si guarda fra le domande frequenti: se la
   // risposta ce l'abbiamo, quello non e' un fallimento — e' una domanda a cui
   // si risponde, e la conversazione resta dov'era.
+  // ⚠️ UN CENNO NON È UN EQUIVOCO (23 dicembre 2026). «Ok», «👍», «grazie»,
+  // «buona serata» scritti davanti a una domanda contavano come «non ho
+  // capito»: al secondo il bot chiamava una persona del locale — per uno che
+  // aveva scritto «ok». La domanda si ripete e il conto non si muove. Due
+  // volte al massimo per domanda: poi torna il conto di sempre, sennò chi
+  // risponde solo «ok» girerebbe in tondo senza che nessuno lo sappia.
+  const soloUnCenno = (passo, d, daRipetere) => {
+    if ((d.cenni || 0) >= 2 || !(nonChiedeNiente(testo) || eSoloDaccordo(testo))) return false;
+    salvaStato(db, telefono, passo, { ...d, cenni: (d.cenni || 0) + 1 });
+    risposte.push(daRipetere);
+    return true;
+  };
   const nonCapito = (passo, d, testoDaRipetere) => {
     const risposta = cercaFaq(db, testo);
     if (risposta) { risposte.push(riempi(risposta, valori)); return esito; }
+    if (soloUnCenno(passo, d, testoDaRipetere)) return esito;
     const tentativi = (d.tentativi || 0) + 1;
     if (tentativi >= tentativiMassimi) {
       annotaNonCapita(db, testo);
@@ -7391,7 +7608,14 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
 
   // Ogni passo superato azzera il conto: i due tentativi valgono per la
   // domanda in corso, non per tutta la conversazione.
-  const avanzato = (d) => { const { tentativi, ...resto } = d; return resto; };
+  const avanzato = (d) => { const { tentativi, cenni, ...resto } = d; return resto; };
+  // ⚠️ La conversazione è CHIUSA, e il bot l'ha appena detto («non ho prenotato
+  // niente», «prenotazione cancellata», «non ho toccato niente»). Il messaggio
+  // che viene dopo è quasi sempre «ok» o «grazie»: senza questo segno il bot
+  // rispondeva ripresentandosi — «Buongiorno e benvenuto ✨ … Per quante
+  // persone?» — a uno che aveva appena disdetto (23 dicembre 2026). Il segno
+  // scade con la conversazione, come tutto lo stato.
+  const chiudi = () => salvaStato(db, telefono, 'inizio', { appenaChiusa: true });
 
   // ---- La lista d'attesa, dentro la conversazione ----
   const listaAttiva = boolDi(cfg.bot_lista_attesa);
@@ -7468,7 +7692,7 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
 
   // --- «Non voglio più prenotare» (vedi «vuoleRinunciare») ---
   if (PASSI_DELLA_PRENOTAZIONE.has(stato.passo) && vuoleRinunciare(testo)) {
-    azzeraStato(db, telefono);
+    chiudi();
     risposte.push(di('bot_t_rinuncia'));
     return esito;
   }
@@ -7508,7 +7732,7 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
   // non è uno spostamento di giorno, e deve continuare ad arrivare a una
   // persona invece di finire nella tendina delle date.
   const soloCambia = SOLO_CAMBIA.test(t);
-  const chiedeSposta = /^(?:vorrei |voglio |posso |puoi |si |sì )*(spost\w*|rimand\w*|postici?p\w*|anticip\w*|cambia\w* (?:giorno|ora|orario|prenotazione))\b/.test(t);
+  const chiedeSposta = CHIEDE_DI_SPOSTARE.test(t);
   // E vale solo se c'è davvero qualcosa da cambiare: senza una prenotazione in
   // archivio «cambia» è quasi sempre una parola detta mentre si prenota
   // («cambia, siamo in quattro»), e non deve buttare all'aria il percorso.
@@ -7638,7 +7862,7 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
       // e la sua prenotazione è viva. Con la frase della rinuncia si sentiva
       // dire che non c'era più niente — e a quel punto non si presenta.
       risposte.push(di('bot_t_lasciato'));
-      azzeraStato(db, telefono);
+      chiudi();
       return esito;
     }
     if (!p || !STATI_TOCCABILI.includes(p.stato)) {
@@ -7680,6 +7904,25 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
     return esito;
   }
 
+  // --- «Arriviamo in ritardo» (vedi «diceCheTarda») ---
+  // Solo fuori da una conversazione, e solo per il tavolo di OGGI: «sabato
+  // faremo tardi» scritto il mercoledì non è un avviso per la sala di stasera.
+  if (stato.passo === 'inizio' && diceCheTarda(testo)) {
+    const oggi = comeData(adesso);
+    const sua = prenotazioniFuture(db, telefono, adesso, 5, contesto.numero).find((p) => p.data === oggi);
+    if (sua) {
+      const ora = `${String(adesso.getHours()).padStart(2, '0')}:${String(adesso.getMinutes()).padStart(2, '0')}`;
+      const riga = `⏰ alle ${ora}: «${String(testo).replace(/\s+/g, ' ').trim().slice(0, 140)}»`;
+      // In coda alla nota, mai al suo posto: lì può esserci un'allergia.
+      db.prepare('UPDATE prenotazioni SET note = ? WHERE id = ?').run([sua.note, riga].filter((x) => String(x || '').trim()).join(' · '), sua.id);
+      esito.ritardo = { prenotazione: db.prepare('SELECT * FROM prenotazioni WHERE id = ?').get(sua.id), detto: String(testo).replace(/\s+/g, ' ').trim().slice(0, 140) };
+      salvaStato(db, telefono, 'inizio', { tentativi: 0 });
+      risposte.push(di('bot_t_ritardo', { data: dataItaliana(sua.data), ora: sua.ora, persone: sua.persone,
+        nome: sua.nome || '', scelto: sua.locale_scelto || '' }));
+      return esito;
+    }
+  }
+
   const chiediConfermaAnnullo = (p) => {
     salvaStato(db, telefono, 'annulla_conferma', { id: p.id });
     // Dall'altro locale: dove, e fino a che ora (vedi `bot_t_gia_altro_locale`).
@@ -7691,8 +7934,13 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
     return esito;
   };
 
-  if (/^(?:vorrei |voglio |posso |puoi |si |sì )*(annull\w*|disdi\w*|disdett\w*|cancell\w*)\b/.test(t)
-      && stato.passo !== 'annulla_conferma' && stato.passo !== 'annulla_scegli') {
+  // «Non riusciamo più a venire»: solo per chi un tavolo ce l'ha (sennò è una
+  // frase qualunque, e va per la sua strada), e solo fuori da una conversazione:
+  // «non possiamo venire sabato, facciamo domenica» mentre si prenota è una
+  // correzione del giorno, non la disdetta di un altro tavolo.
+  const disdice = CHIEDE_DI_DISDIRE.test(t)
+    || (stato.passo === 'inizio' && NON_VIENE_PIU.test(t) && prenotazioniFuture(db, telefono, adesso, 5, contesto.numero).length > 0);
+  if (disdice && stato.passo !== 'annulla_conferma' && stato.passo !== 'annulla_scegli') {
     const tutte = prenotazioniFuture(db, telefono, adesso, 5, contesto.numero);
     if (!tutte.length) {
       // Niente da disdire, ma in lista d'attesa sì: è quella che vuole lasciare.
@@ -7729,7 +7977,7 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
       db.prepare("UPDATE prenotazioni SET stato = 'annullata', annullata_at = datetime('now','localtime') WHERE id = ?").run(dati.id);
       esito.annullata = db.prepare('SELECT * FROM prenotazioni WHERE id = ?').get(dati.id);
       risposte.push(di('bot_t_annullata'));
-      azzeraStato(db, telefono);
+      chiudi();
       return esito;
     }
     if (scelta === false) {
@@ -7739,7 +7987,7 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
       // non lo sapeva più: non si presenta, e la sala tiene un tavolo vuoto
       // in una sera piena.
       risposte.push(di('bot_t_lasciato'));
-      azzeraStato(db, telefono);
+      chiudi();
       return esito;
     }
     return nonCapito('annulla_conferma', dati, 'Non ho capito: scrivi SÌ per annullare o NO per lasciare tutto com\'è.');
@@ -8183,8 +8431,11 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
     // un operatore addosso a chi ha solo detto che andava bene.
     // Vale anche per chi ha appena ricevuto il collegamento degli eventi: al
     // suo «grazie» non si risponde ripresentandosi.
-    if ((gia || giaInConversazione) && eSoloDaccordo(testo)) {
-      salvaStato(db, telefono, 'inizio', { tentativi: 0, ...ancoraInConversazione() });
+    // E per chi ha appena chiuso (vedi «chiudi»): lì vale anche un «grazie»,
+    // un «👍», un «buona serata».
+    if (((gia || giaInConversazione) && eSoloDaccordo(testo))
+        || (dati.appenaChiusa && (eSoloDaccordo(testo) || nonChiedeNiente(testo)))) {
+      salvaStato(db, telefono, 'inizio', { tentativi: 0, ...ancoraInConversazione(), ...(dati.appenaChiusa ? { appenaChiusa: true } : {}) });
       risposte.push(di('bot_t_daccordo'));
       return esito;
     }
@@ -8812,6 +9063,8 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
       // stessa cosa detta con altre parole. Si richiede il numero e basta —
       // senza «non ho capito» e senza contare un tentativo.
       if (!String(testo || '').includes('?') && /(prenot|tavolo|riserv)/.test(t)) { risposte.push(di('bot_t_quante')); return esito; }
+      // Un «ok» o un «👍» alla domanda delle persone: si richiede, senza contarlo.
+      if (soloUnCenno('persone', dati, di('bot_t_quante'))) return esito;
       const tentativi = (dati.tentativi || 0) + 1;
       if (tentativi >= tentativiMassimi) {
         // Basta così (tre di partenza): da qui in poi insistere peggiora
@@ -9110,8 +9363,11 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
     // posto, `scegliGiorno` dice perché (pieno, chiuso, o un giorno in cui
     // l'esperienza scelta non c'è) e propone le alternative — meglio di
     // richiedere il giorno come se non l'avesse mai scritto.
+    // Chi ha corretto le persone dal riepilogo non deve ridire nome e note.
+    const giaDetti = base.daRiepilogo ? Object.fromEntries(['nome', 'cognome', 'telefono', 'note', 'perAltri', 'nomeNostro', 'daRiepilogo']
+      .filter((k) => base[k] !== undefined).map((k) => [k, base[k]])) : {};
     if (giornoDetto) {
-      return scegliGiorno({ ...conE, persone, giorni, ...conServizio() }, giornoDetto);
+      return scegliGiorno({ ...conE, ...giaDetti, persone, giorni, ...conServizio() }, giornoDetto);
     }
     // ⚠️ Un'esperienza che esiste in UNA festività sola («Cenone della
     // Vigilia») il giorno ce l'ha già (24 novembre 2026, dal titolare): «Quale
@@ -9125,7 +9381,7 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
     if (giorni.length === 1 && esperienzaScelta(base) && !diTuttiIGiorni(esperienzaScelta(base))) {
       return scegliGiorno({ ...conE, persone, giorni, ...conServizio() }, giorni[0]);
     }
-    salvaStato(db, telefono, 'giorno', { ...conE, persone, giorni, ...conServizio() });
+    salvaStato(db, telefono, 'giorno', { ...conE, ...giaDetti, persone, giorni, ...conServizio() });
     risposte.push(`${di('bot_t_giorno')}\n${elencoGiorni(giorni)}`);
     return esito;
   }
@@ -9224,6 +9480,91 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
     stato.passo = 'ora';
   }
 
+  // ---------------------------------------------------------------------------
+  //  Una correzione scritta DOPO aver scelto l'orario (23 dicembre 2026)
+  // ---------------------------------------------------------------------------
+  //  Alla domanda del nome e davanti al riepilogo il cliente ci ripensa: «siamo
+  //  in 3», «alle 21:30», «meglio domenica», «anzi facciamo cena».
+  //    • al NOME diventava il nome: «👤 Anzi Facciamo Cena», «👤 In Realtà
+  //      Siamo In 4» — e la prenotazione restava quella sbagliata;
+  //    • al RIEPILOGO era «non ho capito: scrivi SÌ o NO», e al secondo
+  //      tentativo una persona del locale; «no, siamo in 3» buttava via tutto.
+  //  Adesso: se quello che chiede c'è (stesso giorno e ora per più persone,
+  //  un altro orario libero, un altro giorno alla stessa ora) si corregge, lo
+  //  si DICE, e si torna dov'era — il nome, o il riepilogo da riconfermare.
+  //  Se non c'è, si torna alla domanda dell'orario, che sa già dire perché
+  //  (pieno, turno che non esiste, troppe persone) e cosa proporre.
+  //  ⚠️ Al nome serve un segno in più: «Domenica» e «Sabato» sono anche nomi
+  //  e cognomi. Un giorno o «cena» da soli lì restano il nome; valgono come
+  //  correzione solo con una parola che corregge («anzi», «meglio»,
+  //  «facciamo»…), o se c'è un orario o un numero di persone detto come tale.
+  if (['nome', 'conferma', 'email'].includes(stato.passo) && dati.data && dati.ora && dati.persone && !dati.fuoriSala
+      && !(stato.passo === 'email' && String(testo).includes('@'))) {
+    const cambia = {};
+    const personeNuove = personeDetteAllOra(testo);
+    if (personeNuove && personeNuove !== Number(dati.persone)) cambia.persone = personeNuove;
+    const giornoNuovo = giornoDettoAllOra(testo);
+    if (giornoNuovo && giornoNuovo !== dati.data) cambia.data = giornoNuovo;
+    const letta = oraScritta(testo);
+    // Un'ora vera: coi minuti, o dopo «alle»/«ore». «3» da solo non lo è.
+    // Letta come la legge il passo dell'orario: «alle 8», davanti ai turni
+    // della sera, sono le 20:00 — e se è l'ora che ha già, non cambia niente.
+    const oraDetta = letta && (letta.conMinuti || new RegExp(`\\b${PAROLE_DELL_ORA}\\s*\\d`).test(normalizza(testo)))
+      ? (interpretaOra(testo, dati.turni || []) || `${String(letta.ore).padStart(2, '0')}:${String(letta.minuti || 0).padStart(2, '0')}`) : '';
+    if (oraDetta && oraDetta !== dati.ora) cambia.ora = oraDetta;
+    const servizioNuovo = servizioDetto(testo);
+    if (!cambia.ora && servizioNuovo && servizioNuovo !== servizioDellOra(cfg, dati.data, dati.ora)) cambia.servizio = servizioNuovo;
+    const corregge = /\b(?:anzi|meglio|invece|facciamo|cambi\w*|preferi\w+|spost\w+|piuttosto|ripensandoci|in realta|scusa\w*|sbagliato|volevo dire|intendevo|possiamo|potremmo|no)\b/.test(normalizza(testo));
+    const vale = Object.keys(cambia).length > 0
+      && (stato.passo !== 'nome' || cambia.persone || cambia.ora || corregge);
+    // «A nome Bianchi», «il nome è Mario Rossi», «mi chiamo Anna»: davanti al
+    // riepilogo è il nome da correggere. Si cambia quello e si rimostra tutto.
+    // ⚠️ NON quando il nome l'abbiamo messo NOI (`nomeNostro`: il cliente
+    // abituale, riconosciuto dal numero). Lì «a nome di Anna Bianchi» non
+    // corregge un nome scritto male: dice che il tavolo è PER UN'ALTRA
+    // PERSONA, e quella strada («nonSonoIoAlRiepilogo») chiede anche il suo
+    // numero e segna la prenotazione come fatta per altri. Scavalcarla
+    // metteva Anna sul tavolo col telefono di Marco, senza dirlo a nessuno.
+    const nomeDetto = stato.passo === 'nome' || vale || dati.nomeNostro ? null
+      : String(testo || '').trim().match(/^(?:(?:no|anzi|scusa|scusami|ok)[ ,.]+)*(?:(?:mettilo|mettila|metti|segna|segnalo|prenota|è|e) )?(?:a nome(?: di)?|il nome (?:è|e'|e|giusto è|corretto è)|mi chiamo|nome:)\s+(.{2,60})$/i);
+    const nuovoNome = nomeDetto ? dividiNome(nomeDetto[1]) : null;
+    if (nuovoNome && nuovoNome.nome) {
+      const { nomeNostro, ...senza } = avanzato(dati);
+      const prima = risposte.length;
+      const r = vaiAlRiepilogo({ ...senza, nome: nuovoNome.nome, cognome: nuovoNome.cognome }, true);
+      if (risposte.length > prima) risposte[prima] = `Va bene, ho corretto il nome 👍\n\n${risposte[prima]}`;
+      return r;
+    }
+    if (vale) {
+      const persone = cambia.persone || Number(dati.persone);
+      const iso = cambia.data || dati.data;
+      const ora = cambia.ora || dati.ora;
+      const liberi = !cambia.servizio && persone >= num(cfg.bot_min_persone, 1) && persone <= personeMassimeBot(db, cfg)
+        && !oltreLOrizzonte(iso, adesso) ? turniDisponibili(db, cfg, iso, persone, adesso, perEsperienza(dati)) : [];
+      if (liberi.includes(ora)) {
+        const d = { ...avanzato(dati), persone, data: iso, ora, turni: liberi, servizio: servizioDellOra(cfg, iso, ora), unico: undefined };
+        const cosa = [cambia.persone ? (persone === 1 ? '1 persona' : `${persone} persone`) : '',
+          cambia.data ? dataItaliana(iso) : '', cambia.ora ? `alle ${oraColTurno(cfg, iso, ora)}` : ''].filter(Boolean).join(', ');
+        const detto = `Va bene, ho corretto: ${cosa} 👍`;
+        if (stato.passo === 'nome') {
+          salvaStato(db, telefono, 'nome', d);
+          risposte.push(`${detto}\n\n${di('bot_t_nome')}`);
+          return esito;
+        }
+        const prima = risposte.length;
+        const r = vaiAlRiepilogo(d, true);
+        if (risposte.length > prima) risposte[prima] = `${detto}\n\n${risposte[prima]}`;
+        return r;
+      }
+      // Non c'è così com'è: lo dice (e propone) il passo dell'orario. Chi era
+      // già al riepilogo ci torna senza ridire nome e note (`daRiepilogo`).
+      if (stato.passo !== 'nome') dati.daRiepilogo = true;
+      delete dati.ora;
+      delete dati.unico;
+      stato.passo = 'ora';
+    }
+  }
+
   if (stato.passo === 'ora') {
     // Un messaggio fa gli è stato detto che il suo orario era pieno, e gli è
     // stata proposta la lista: «sì» vuol dire quello, non un orario.
@@ -9271,6 +9612,15 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
     // quelle persone: i suoi turni, o pieno/chiuso con le alternative. Il
     // giorno già scelto, ripetuto insieme all'ora («22 ottobre ore 20:30»),
     // non cambia niente: lì conta l'ora.
+    // ⚠️ UN ORARIO SOLO nell'elenco, e il cliente risponde «sì» o «va bene»
+    // (23 dicembre 2026): era «non ho capito quale orario», e al secondo «sì»
+    // una persona del locale — per aver accettato l'unica proposta. Col turno
+    // numerato c'era già la domanda («ti va bene?»); senza numeri l'elenco di
+    // una riga restava senza risposta possibile se non ricopiarla.
+    if (!ora && !dati.unico && !dati.attesaOra && interpretaSiNo(testo) === true) {
+      const mostrati = turniDaMostrare(dati);
+      if (mostrati.length === 1) ora = mostrati[0];
+    }
     if (!ora && !ordinaleDi(testo)) {
       const giornoNuovo = giornoDettoAllOra(testo);
       const personeNuove = personeDetteAllOra(testo);
@@ -9344,7 +9694,10 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
   // dalle stesse domande (nome, telefono, note, email) e dallo stesso
   // riepilogo. Una strada sola, un modo solo di sbagliare.
   function dopoLOra(d) {
-    const { attesaOra, ...avanti } = d;
+    const { attesaOra, daRiepilogo, ...avanti } = d;
+    // Era già al riepilogo e ha corretto l'orario (vedi «Una correzione
+    // scritta dopo aver scelto l'orario»): nome e note li ha già detti.
+    if (daRiepilogo && avanti.nome) return vaiAlRiepilogo(avanti, true);
     // ⚠️ Se sappiamo già come si chiama, la domanda non si fa proprio: è il
     // punto di tutto. Si segna che il nome è stato messo da noi (`nomeNostro`),
     // perché al riepilogo va detto come correggerlo — a chi il nome l'ha
@@ -9406,6 +9759,14 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
   }
 
   if (stato.passo === 'nome') {
+    // ⚠️ «No» NON È UN NOME (23 dicembre 2026): a «A che nome segno il tavolo?»
+    // un «no» diventava la prenotazione del signor «No», riepilogo compreso.
+    // Chi lo scrive o non vuole dirlo o ci ha ripensato: gli si dice a cosa
+    // serve il nome e come lasciar perdere — «lascia stare» chiude davvero
+    // (vedi «vuoleRinunciare»).
+    if (/^(?:no+|nope|no no|no grazie|non lo so|boh|nessuno|niente)$/.test(normalizza(testo).replace(/[^a-z\s]/g, ' ').replace(/\s+/g, ' ').trim())) {
+      return nonCapito('nome', dati, 'Per tenerti il tavolo mi serve un nome 🙂 Va bene anche solo il cognome.\nSe invece hai cambiato idea, scrivimi «lascia stare».');
+    }
     const { nome, cognome } = dividiNome(testo);
     if (!nome) {
       return nonCapito('nome', dati, di('bot_t_nome'));
@@ -9633,7 +9994,7 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
     // costretto a dare un indirizzo per potersene andare.
     if (interpretaSiNo(testo) === false) {
       risposte.push(di('bot_t_rinuncia'));
-      azzeraStato(db, telefono);
+      chiudi();
       return esito;
     }
     const scritta = String(testo || '').trim();
@@ -9665,7 +10026,7 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
     }
     if (scelta === false) {
       risposte.push(di('bot_t_rinuncia'));
-      azzeraStato(db, telefono);
+      chiudi();
       return esito;
     }
     return scrivilaInArchivio(dati);
@@ -9926,7 +10287,7 @@ module.exports = {
   salaInCorso,
   num,
   boolDi,
-  eSoloDaccordo,
+  eSoloDaccordo, diceCheTarda, personeSenzaNumero,
   conversazioneScaduta, giorniAncoraBuoni,
   riapreConUnSaluto, daRichiamare, segnaRichiamata, daLasciareAndare, lasciaAndare,
   minutiFermi, PASSI_CHE_RIAPRONO, COSA_MANCA, eSimulatore, orariDellEsperienza, nomeConTitolo, rinominaPersona, dimenticaPersona, vuoleRinunciare,
@@ -9934,6 +10295,6 @@ module.exports = {
   prenotazioniDellaPersona, schedaPersona, elencoPersone,
   reportPrenotazioni, giorniFra, NOMI_SETTIMANA,
   interpretaGiorni,
-  giornoBloccato, eBloccato, eChiuso, ePieno, giorniPieni, segnaPieno, togliPieno,
+  giornoBloccato, eBloccato, eChiuso, ePieno, servizioPieno, giorniPieni, vociPiene, calendarioPieni, serviziDelGiorno, segnaPieno, togliPieno,
   inMinuti,
 };

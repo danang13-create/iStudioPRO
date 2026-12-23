@@ -311,9 +311,13 @@ window.Turni = (function () {
       return;
     }
     const servizi = [...new Set(righe.map((r) => r.servizio))];
+    // Il sold out di un servizio solo (23 dicembre 2026) si scrive accanto al
+    // SUO nome: «Cena · 🚫 sold out». Quello di tutto il giorno lo dice già il
+    // cartello qui sopra (o, in sala, la barra dello stato del giorno).
+    const pienoQui = (s) => (d && d.pieno === s ? ' <span class="tg-sold-out">· 🚫 sold out</span>' : '');
     el.innerHTML = qui + '<div class="turni-giorno">' + servizi.map((s) => `
-      <section class="tg-servizio" aria-label="${sicuro(NOMI_SERVIZI[s] || s)}">
-        <h3>${sicuro(NOMI_SERVIZI[s] || s)}</h3>
+      <section class="tg-servizio" aria-label="${sicuro(NOMI_SERVIZI[s] || s)}${d && d.pieno === s ? ', sold out' : ''}">
+        <h3>${sicuro(NOMI_SERVIZI[s] || s)}${pienoQui(s)}</h3>
         <div class="tg-schede">${righe.filter((r) => r.servizio === s).map(schedaTurno).join('')}</div>
       </section>`).join('') + '</div>';
   }

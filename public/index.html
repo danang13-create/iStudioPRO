@@ -2193,6 +2193,7 @@
           Su questi giorni il bot risponde «non c'è più posto» e non prende altre prenotazioni.
           Si aggiungono e si tolgono quando vuoi — anche dalla pagina della sala, o dal suo
           telefono scrivendo <code>SOLD OUT sabato</code> al numero del locale. Salvano subito: non serve premere Salva.
+          Per chiudere solo il pranzo o solo la cena: dalla pagina della sala, o scrivendo <code>SOLD OUT sabato cena</code>.
         </p>
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
           <input type="date" id="pren-pieno-data" autocomplete="off" style="max-width:190px">
@@ -6539,6 +6540,7 @@ const TESTI_BOT = [
   [null, 'Confermata — o lasciata a metà'],
   ['bot_t_conferma', 'Prenotazione confermata', ''],
   ['bot_t_rinuncia', 'Il cliente ha rinunciato mentre prenotava', 'Quando dice NO al riepilogo, o a metà scrive che non vuole più prenotare («non voglio più prenotare», «lascia stare», «ho cambiato idea»): non è stata segnata nessuna prenotazione, e il bot non torna a cercarlo con «Sei ancora lì?».'],
+  ['bot_t_ritardo', 'Il cliente avvisa che arriva in ritardo', 'A chi ha un tavolo <b>oggi</b> e scrive «arriviamo in ritardo», «siamo bloccati nel traffico», «tardiamo dieci minuti». Il bot scrive la frase sulla prenotazione (si vede nella pagina della sala) e avvisa i responsabili su WhatsApp. ⚠️ Non promettere che il tavolo aspetta: quello lo decide chi è in sala. <b>{ora}</b> è l\'ora della prenotazione, <b>{data}</b> il giorno, <b>{nome}</b> il nome.'],
   ['bot_t_lasciato', 'Ci ha ripensato: non si tocca niente', '⚠️ Quando dice NO a «la sposto?» o a «la annullo?». La sua prenotazione È ANCORA VIVA: qui non si deve scrivere che è stata cancellata, o il cliente non si presenta e il tavolo resta vuoto.'],
   ['bot_t_ricominciamo', 'Quando ridomanda la stessa cosa', 'Va in fondo alla domanda ripetuta, dalla seconda volta che il bot non capisce (alla prima basta richiedere): dice al cliente come uscirne invece di lasciarlo davanti a un muro. Lascia vuoto per ripetere solo la domanda.'],
   ['bot_t_riscrivi', 'Quando non capisce per la seconda volta', 'Dalla seconda risposta non capita di fila, al posto della stessa domanda; sotto va la frase qui sopra. <b>{esempio}</b> è un esempio adatto alla domanda: per il giorno «Per esempio «sabato» oppure «15 ottobre».», per l\'orario uno dei turni proposti. Togli la riga se non lo vuoi; svuota la frase per ripetere la domanda. Quante volte prima di passare a una persona: «Quando la conversazione si ferma a metà», nella scheda «Dopo la prenotazione».'],
@@ -8853,9 +8855,13 @@ async function caricaGiorniPieni() {
     box.innerHTML = '<span class="conteggio" style="margin:0">Nessun giorno segnato pieno.</span>';
     return;
   }
+  // Dalla sala (o con «SOLD OUT sabato cena») un giorno può essere pieno per
+  // un servizio solo: qui lo si dice accanto alla data.
+  const soloUno = {};
+  for (const v of d.voci || []) if (v.pieno === 'pranzo' || v.pieno === 'cena') soloUno[v.data] = v.pieno;
   box.innerHTML = d.giorni.map((g) => `
     <span style="display:inline-flex;align-items:center;gap:7px;padding:6px 10px;border:1px solid var(--bordo);
-      border-radius:999px;font-size:.88rem">${giornoEDataUI(g)}
+      border-radius:999px;font-size:.88rem">${giornoEDataUI(g)}${soloUno[g] ? ` · solo ${soloUno[g]}` : ''}
       <button type="button" data-libera="${g}" title="Torna a prendere prenotazioni"
         style="border:none;background:none;cursor:pointer;font-size:1rem;line-height:1;padding:0;color:inherit">×</button>
     </span>`).join('');

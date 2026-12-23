@@ -91,6 +91,8 @@ window.Planning = (function () {
       // vedere tutti, ed è normale che siano tanti. Letto come chiusura, il
       // giorno più pieno dell'anno diventava quello che si vedeva meno.
       const nota = g.soldOut ? `🚫 sold out${prenotazioni ? ` · ${prenotazioni} pren.` : ''}`
+        // Pieno un servizio solo: si dice QUALE, e il giorno resta com'è.
+        : (g.pieno === 'pranzo' || g.pieno === 'cena') && !salaChiusa ? `🚫 ${g.pieno}${prenotazioni ? ` · ${prenotazioni} pren.` : ''}`
         : chiusoConGente ? `⚠️ chiuso, ma ${prenotazioni} pren.`
         : salaChiusa ? 'chiuso'
         : !prenotazioni ? 'libero'

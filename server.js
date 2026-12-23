@@ -5085,6 +5085,7 @@ const COMANDI_SALA = [
     titolo: '🚫 Quando è tutto pieno',
     righe: [
       { parola: 'SOLD OUT sabato', spiega: 'quel giorno il bot risponde «non c\'è più posto» — vanno bene anche «oggi», «3 settembre», «2 3 4 settembre»' },
+      { parola: 'SOLD OUT sabato cena', spiega: 'pieno solo a cena (o «pranzo»): l\'altro servizio si prenota ancora' },
       { parola: 'SOLD OUT NO sabato', spiega: 'ci ripensi e il bot ricomincia a prendere prenotazioni' },
       { parola: 'SOLD OUT', spiega: 'quali giorni sono segnati adesso' },
     ],
@@ -5313,19 +5314,28 @@ async function messaggioDelPersonale(persona, testo, msg) {
   if (soldOut) {
     const resto = soldOut[1].trim();
     const togliere = /^(?:no|togli|toglie|libera|annulla)\b/i.test(resto);
-    const giorniScritti = togliere ? resto.replace(/^\S+\s*/, '') : resto;
+    const scritto = togliere ? resto.replace(/^\S+\s*/, '') : resto;
+    // «SOLD OUT sabato cena» (23 dicembre 2026): un servizio solo, come dalla
+    // pagina della sala. La parola si toglie prima di leggere i giorni. Senza
+    // un giorno — «SOLD OUT cena» — è quello di oggi: lo si scrive la sera
+    // stessa, col locale che si sta riempiendo.
+    const servizio = ((scritto.match(/\b(pranzo|cena)\b/i) || [])[1] || '').toLowerCase();
+    const senzaServizio = scritto.replace(/\b(?:a\s+)?(?:pranzo|cena)\b/ig, ' ').replace(/\s+/g, ' ').trim();
+    const giorniScritti = senzaServizio || (servizio ? 'oggi' : '');
+    const aServizio = servizio ? ` a ${servizio}` : '';
+    const cfgPieni = bot.config(db);
     const oggi = bot.comeData(new Date());
     // ⚠️ I giorni passati si scartano: segnare pieno ieri non serve a nessuno,
     // e quasi sempre vuol dire che è stata letta male una data.
     const giorni = bot.interpretaGiorni(giorniScritti, new Date()).filter((g) => g >= oggi);
 
     if (!giorniScritti) {
-      const segnati = bot.giorniPieni(db, new Date());
+      const segnati = bot.vociPiene(db, cfgPieni, new Date());
       annota('sold out', `${persona.nome} chiede i giorni pieni`);
       await inviaConRitmo(persona.chat_id || persona.telefono, segnati.length
-        ? `🚫 Giorni segnati pieni:\n${segnati.map((g) => `▸ ${bot.dataItaliana(g)}`).join('\n')}`
-          + '\n\nPer liberarne uno: SOLD OUT NO ' + bot.dataItaliana(segnati[0]).split(' ').slice(1).join(' ')
-        : 'Nessun giorno segnato pieno.\n\nPer segnarne uno: SOLD OUT sabato 3 settembre');
+        ? `🚫 Giorni segnati pieni:\n${segnati.map((v) => `▸ ${bot.dataItaliana(v.data)}${v.pieno === 'tutto' ? '' : ` — solo ${v.pieno}`}`).join('\n')}`
+          + '\n\nPer liberarne uno: SOLD OUT NO ' + bot.dataItaliana(segnati[0].data).split(' ').slice(1).join(' ')
+        : 'Nessun giorno segnato pieno.\n\nPer segnarne uno: SOLD OUT sabato 3 settembre\nSolo un servizio: SOLD OUT sabato cena');
       return;
     }
     if (!giorni.length) {
@@ -5337,22 +5347,35 @@ async function messaggioDelPersonale(persona, testo, msg) {
       return;
     }
     const fatti = [];
+    // Chiesto un servizio che quel giorno non c'è («cena» di una domenica col
+    // solo pranzo): non si segna niente, e si dice — sennò chiuderebbe il pranzo.
+    const senza = [];
     for (const g of giorni) {
-      if (togliere) { if (bot.togliPieno(db, g)) fatti.push(g); }
-      else { bot.segnaPieno(db, g); fatti.push(g); }
+      if (togliere) { if (bot.togliPieno(db, g, servizio)) fatti.push(g); continue; }
+      const suoi = bot.serviziDelGiorno(cfgPieni, g);
+      if (servizio && !suoi.includes(servizio)) { senza.push(g); continue; }
+      // In un giorno con un servizio solo, segnare quello è segnare il giorno.
+      bot.segnaPieno(db, g, servizio && suoi.length > 1 ? servizio : '');
+      fatti.push(g);
     }
-    const elenco = (togliere ? fatti : giorni).map((g) => `▸ ${bot.dataItaliana(g)}`).join('\n');
-    annota('sold out', `${persona.nome}: ${togliere ? 'liberati' : 'pieni'} ${giorni.join(', ')}`);
+    const elenco = fatti.map((g) => `▸ ${bot.dataItaliana(g)}`).join('\n');
+    annota('sold out', `${persona.nome}: ${togliere ? 'liberati' : 'pieni'}${aServizio} ${fatti.join(', ') || 'nessuno'}`);
     if (togliere && !fatti.length) {
       // ⚠️ Un ✅ che non ha tolto niente è la bugia peggiore: chi lo legge
       // crede che il bot da domani prenda prenotazioni, e non le prende.
       await inviaConRitmo(persona.chat_id || persona.telefono,
-        'Quei giorni non erano segnati pieni: non ho cambiato niente.');
+        `Quei giorni${aServizio} non erano segnati pieni: non ho cambiato niente.`);
+      return;
+    }
+    const nonFatti = senza.length
+      ? `⚠️ Non segnati, perché${aServizio} il locale è chiuso:\n${senza.map((g) => `▸ ${bot.dataItaliana(g)}`).join('\n')}` : '';
+    if (!fatti.length) {
+      await inviaConRitmo(persona.chat_id || persona.telefono, `${nonFatti}\n\nNon ho cambiato niente.`);
       return;
     }
     await inviaConRitmo(persona.chat_id || persona.telefono, togliere
-      ? `✅ Torno a prendere prenotazioni per:\n${elenco}`
-      : `🚫 Segnati pieni:\n${elenco}\n\nDa ora il bot risponde «non c'è più posto» per questi giorni.`);
+      ? `✅ Torno a prendere prenotazioni${aServizio} per:\n${elenco}`
+      : `🚫 Segnati pieni${aServizio}:\n${elenco}\n\nDa ora il bot risponde «non c'è più posto» per questi giorni${aServizio}.${nonFatti ? `\n\n${nonFatti}` : ''}`);
     return;
   }
 
@@ -5794,6 +5817,12 @@ if (botDisponibile()) {
         annota('spostata', `da ${prima.data} ${prima.ora} a ${dopo.data} ${dopo.ora}`);
         await avvisaPrenotazione(dopo, 'spostata', { prima });
       }
+      // «Arriviamo in ritardo», da chi ha un tavolo oggi (23 dicembre 2026):
+      // il bot l'ha già scritto sulla prenotazione; qui lo sa chi è in sala.
+      if (esito.ritardo && esito.ritardo.prenotazione) {
+        annota('in ritardo', `${bot.nomeInSala(esito.ritardo.prenotazione)}, ${esito.ritardo.prenotazione.ora}: «${esito.ritardo.detto}»`);
+        await avvisaPrenotazione(esito.ritardo.prenotazione, 'ritardo', { detto: esito.ritardo.detto });
+      }
     } catch (err) {
       annota('errore', (err && err.message) || String(err));
       console.error('Bot: errore su un messaggio in arrivo:', (err && err.message) || err);
@@ -5854,7 +5883,10 @@ async function avvisaPrenotazione(p, tipo, opzioni = {}) {
   // Uno spostamento che tocca oggi è urgente quanto un annullamento: cambia il
   // servizio di stasera, e va saputo anche da chi non vuole gli avvisi di tutto.
   const urgente = (tipo === 'annullata' && p.data === oggi)
-    || (tipo === 'spostata' && (p.data === oggi || (opzioni.prima && opzioni.prima.data === oggi)));
+    || (tipo === 'spostata' && (p.data === oggi || (opzioni.prima && opzioni.prima.data === oggi)))
+    // Un ritardo è sempre di oggi (il bot lo segna solo sul tavolo di oggi):
+    // riguarda il servizio in corso, e lo sanno tutti.
+    || tipo === 'ritardo';
   // «(admin)» e non «(a mano)»: chi lavora in sala deve capire che quella
   // riga l'ha scritta chi tiene la piattaforma, non il cliente da WhatsApp.
   const aMano = p.origine === 'manuale' ? ' (admin)' : '';
@@ -5895,6 +5927,10 @@ async function avvisaPrenotazione(p, tipo, opzioni = {}) {
     const daRiassegnare = opzioni.prima && opzioni.prima.tavolo && !p.tavolo
       ? ` · tavolo ${opzioni.prima.tavolo} da riassegnare` : '';
     testo = `🔄 Spostata: ${chi}, da ${prima} a ${quando(p)}${daRiassegnare}`;
+  } else if (tipo === 'ritardo') {
+    // Le sue parole, tali e quali: «15 minuti» o «bloccati in autostrada» lo
+    // decide chi è in sala cosa vuol dire per quel tavolo.
+    testo = `⏰ In ritardo: ${chi}, ${quando(p)}${opzioni.detto ? ` — «${opzioni.detto}»` : ''}`;
   } else {
     testo = `🆕 Prenotazione${aMano}: ${chi}, ${quando(p)}`;
   }
@@ -8111,6 +8147,40 @@ function contattoInRubrica(telefono, email) {
   } : null;
 }
 
+// ⚠️ La stessa domanda di `contattoInRubrica`, per un ELENCO (23 dicembre
+// 2026). Quella rilegge tutta la rubrica a ogni chiamata: per una scheda va
+// benissimo, ma l'elenco dei clienti la chiamava una volta per voce — tremila
+// voci per cinquemila contatti, quindici milioni di numeri ripuliti ogni volta
+// che si apriva la pagina. Qui la rubrica si legge UNA volta e si mette in due
+// indici (numero ed email); la risposta è la stessa voce per voce, e una prova
+// le confronta: due modi di cercare che divergono sarebbero due verità.
+// Come `.find`, vince il contatto che in rubrica viene prima.
+function rubricaPerLElenco() {
+  const perNumero = new Map();
+  const perEmail = new Map();
+  db.prepare('SELECT * FROM contacts').all().forEach((c, posto) => {
+    const numero = normalizePhone(c.telefono);
+    const mail = String(c.email || '').trim().toLowerCase();
+    if (numero && !perNumero.has(numero)) perNumero.set(numero, { c, posto });
+    if (mail && !perEmail.has(mail)) perEmail.set(mail, { c, posto });
+  });
+  return (telefono, email) => {
+    const numero = normalizePhone(telefono || '');
+    const mail = String(email || '').trim().toLowerCase();
+    if (!numero && !mail) return null;
+    const a = numero ? perNumero.get(numero) : null;
+    const b = mail ? perEmail.get(mail) : null;
+    const trovato = a && b ? (a.posto <= b.posto ? a : b) : (a || b);
+    if (!trovato) return null;
+    const c = trovato.c;
+    return {
+      id: c.id, nome: `${c.nome} ${c.cognome}`.trim(), optOut: !!c.opt_out, provenienza: c.provenienza || '', conEmail: !!String(c.email || '').trim(),
+      consensoEmail: c.consenso_email || '', consensoEmailFonte: c.consenso_email_fonte || '', consensoEmailAt: c.consenso_email_at || '',
+      consensoWhatsapp: c.consenso_whatsapp || '', consensoWhatsappFonte: c.consenso_whatsapp_fonte || '', consensoWhatsappAt: c.consenso_whatsapp_at || '',
+    };
+  };
+}
+
 const rottaSchedaCliente = (req, res) => {
   if (!botDisponibile()) return res.status(503).json({ error: 'Bot non disponibile' });
   const id = Number(req.query.id);
@@ -8188,7 +8258,8 @@ app.post('/api/bot/cliente/elimina', (req, res) => {
 app.get('/api/bot/clienti', (req, res) => {
   if (!botDisponibile()) return res.status(503).json({ error: 'Bot non disponibile' });
   const voci = bot.elencoPersone(db, new Date());
-  for (const v of voci) v.inRubrica = contattoInRubrica(v.telefono, v.email);
+  const inRubrica = rubricaPerLElenco();
+  for (const v of voci) v.inRubrica = inRubrica(v.telefono, v.email);
   res.json({ clienti: voci });
 });
 
@@ -8241,33 +8312,91 @@ app.get('/api/bot/clienti/csv', (req, res) => {
 // faceva scrivendo SOLD OUT al bot. Il potere lo aveva già; qui ha un tasto.
 // Resta la parte che contava: nel registro c'è scritto DA DOVE è stato fatto.
 // Gli stessi gestori sulle due porte, non una copia.
+// ⚠️ PER SERVIZIO, E PIÙ GIORNI INSIEME (23 dicembre 2026, dal titolare:
+// «migliora lato sala la questione di mettere i giorni in sold out»). Un giorno
+// era pieno tutto o niente, e si segnava uno alla volta scegliendo la data da
+// una casella. Adesso: si può chiudere solo il pranzo o solo la cena, e la
+// sala tocca i giorni su un calendario e li segna tutti con un gesto.
+// `giorni` resta l'elenco delle date, com'era; `voci` dice anche COSA è pieno
+// e quante prenotazioni ci sono dentro; `calendario` c'è solo se lo si chiede
+// (`?dal=2026-12-21&giorni=35`).
 const rottaGiorniPieni = (req, res) => {
   if (!botDisponibile()) return res.status(503).json({ error: 'Bot non disponibile' });
-  res.json({ giorni: bot.giorniPieni(db, new Date()) });
+  const adesso = new Date();
+  const cfg = bot.config(db);
+  const esito = { giorni: bot.giorniPieni(db, adesso), voci: bot.vociPiene(db, cfg, adesso) };
+  const dal = String((req.query || {}).dal || '');
+  if (dal) {
+    if (!dataVera(dal)) return res.status(400).json({ error: 'Giorno non valido: serve una data come 2026-09-05.' });
+    const quanti = Math.min(Math.max(parseInt((req.query || {}).giorni, 10) || 35, 1), 62);
+    esito.calendario = bot.calendarioPieni(db, cfg, dal, quanti, adesso);
+  }
+  res.json(esito);
 };
 app.get('/api/bot/pieni', rottaGiorniPieni);
 
 const rottaSegnaPieno = (req, res) => {
   if (!botDisponibile()) return res.status(503).json({ error: 'Bot non disponibile' });
-  const data = String((req.body || {}).data || '');
-  if (!dataVera(data)) {
-    return res.status(400).json({ error: 'Giorno non valido: serve una data come 2026-09-05.' });
+  const corpo = req.body || {};
+  // Cosa si segna: 'pranzo', 'cena', o tutto il giorno (vuoto, come sempre).
+  const servizio = String(corpo.servizio || '');
+  if (servizio && !['tutto', 'pranzo', 'cena'].includes(servizio)) {
+    return res.status(400).json({ error: 'Servizio non valido: pranzo, cena, o tutto il giorno.' });
   }
-  // ⚠️ Il passato si rifiuta invece di accettarlo in silenzio: segnare pieno
-  // ieri non serve a niente, e quasi sempre vuol dire che qualcuno ha sbagliato
-  // a scrivere l'anno. Un errore detto vale più di una riga inutile.
-  if (data < bot.comeData(new Date())) {
-    return res.status(400).json({ error: 'È un giorno già passato: non c\'è niente da chiudere.' });
+  const unServizio = servizio === 'pranzo' || servizio === 'cena';
+  // Un giorno (`data`, com'è sempre stato) o tanti insieme (`date`: quelli
+  // toccati sul calendario della sala).
+  const tanti = Array.isArray(corpo.date);
+  const date = tanti ? [...new Set(corpo.date.map((x) => String(x || '')))] : [String(corpo.data || '')];
+  if (tanti && (!date.length || date.length > 62)) {
+    return res.status(400).json({ error: 'Scegli almeno un giorno, e non più di 62 insieme.' });
   }
-  // Una chiusura vera (ferie, evento privato) non si trasforma in un sold out
-  // per sbaglio: sono due cose diverse e il cliente le legge diverse.
-  const gia = bot.giornoBloccato(db, data);
-  if (gia && gia.tipo !== 'pieno') {
-    return res.status(409).json({ error: 'Quel giorno è già segnato come chiusura del locale.' });
+  const cfg = bot.config(db);
+  const oggi = bot.comeData(new Date());
+  const fatti = [];
+  const saltati = [];
+  for (const data of date) {
+    let no = null;
+    if (!dataVera(data)) {
+      no = { stato: 400, error: 'Giorno non valido: serve una data come 2026-09-05.' };
+    } else if (data < oggi) {
+      // ⚠️ Il passato si rifiuta invece di accettarlo in silenzio: segnare pieno
+      // ieri non serve a niente, e quasi sempre vuol dire che qualcuno ha
+      // sbagliato a scrivere l'anno. Un errore detto vale più di una riga inutile.
+      no = { stato: 400, error: 'È un giorno già passato: non c\'è niente da chiudere.' };
+    } else {
+      // Una chiusura vera (ferie, evento privato) non si trasforma in un sold
+      // out per sbaglio: sono due cose diverse e il cliente le legge diverse.
+      const gia = bot.giornoBloccato(db, data);
+      if (gia && gia.tipo !== 'pieno') {
+        no = { stato: 409, error: 'Quel giorno è già segnato come chiusura del locale.' };
+      } else if (unServizio && !bot.serviziDelGiorno(cfg, data).includes(servizio)) {
+        no = { stato: 409, error: `Quel giorno a ${servizio} il locale è chiuso: non c'è niente da segnare.` };
+      }
+    }
+    if (no) { saltati.push({ data, ...no }); continue; }
+    // In un giorno che ha un servizio solo, segnare quello È segnare il giorno.
+    const cosa = unServizio && bot.serviziDelGiorno(cfg, data).length > 1 ? servizio : '';
+    const esito = bot.segnaPieno(db, data, cosa);
+    // ⚠️ Un ✅ che non ha cambiato niente è la bugia peggiore: il giorno era
+    // già pieno, e si dice.
+    if (!esito.cambiato) { saltati.push({ data, stato: 200, error: 'Era già segnato pieno.' }); continue; }
+    fatti.push(data);
+    annota('sold out', `${bot.dataItaliana(data)} segnato pieno${cosa ? ` a ${cosa}` : ''} ${req.dallaSala ? 'dalla sala' : 'dalla pagina'}`);
   }
-  bot.segnaPieno(db, data);
-  annota('sold out', `${bot.dataItaliana(data)} segnato pieno ${req.dallaSala ? 'dalla sala' : 'dalla pagina'}`);
-  res.json({ giorni: bot.giorniPieni(db, new Date()) });
+  const adesso = new Date();
+  const stato = () => ({ giorni: bot.giorniPieni(db, adesso), voci: bot.vociPiene(db, cfg, adesso) });
+  if (!tanti) {
+    // Un giorno solo: l'errore è l'errore di quel giorno, col suo codice.
+    const no = saltati[0];
+    if (no && no.stato !== 200) return res.status(no.stato).json({ error: no.error });
+    return res.json({ ...stato(), fatti, ...(no ? { gia: true } : {}) });
+  }
+  const persi = saltati.map((x) => ({ data: x.data, error: x.error }));
+  if (!fatti.length) {
+    return res.status(409).json({ error: 'Non ho segnato nessun giorno: ' + [...new Set(persi.map((x) => x.error))].join(' '), saltati: persi });
+  }
+  res.json({ ...stato(), fatti, saltati: persi });
 };
 app.post('/api/bot/pieni', rottaSegnaPieno);
 
@@ -8309,12 +8438,22 @@ app.delete('/api/bot/attese/:id', rottaTogliAttesa);
 
 const rottaTogliPieno = (req, res) => {
   if (!botDisponibile()) return res.status(503).json({ error: 'Bot non disponibile' });
-  const tolto = bot.togliPieno(db, String(req.params.data || ''));
+  // Con `?servizio=cena` si riapre solo la cena: di un giorno pieno tutto
+  // resta pieno il pranzo.
+  const servizio = String((req.query || {}).servizio || '');
+  if (servizio && servizio !== 'pranzo' && servizio !== 'cena') {
+    return res.status(400).json({ error: 'Servizio non valido: pranzo o cena.' });
+  }
+  const data = String(req.params.data || '');
+  const tolto = bot.togliPieno(db, data, servizio);
   // Un ✅ che non ha tolto niente farebbe credere che il bot ricominci a
   // prendere prenotazioni per quel giorno. Non è così, e va detto.
-  if (!tolto) return res.status(404).json({ error: 'Quel giorno non era segnato pieno.' });
-  annota('sold out', `${bot.dataItaliana(req.params.data)} torna prenotabile (${req.dallaSala ? 'dalla sala' : 'dalla pagina'})`);
-  res.json({ giorni: bot.giorniPieni(db, new Date()) });
+  if (!tolto) {
+    return res.status(404).json({ error: servizio ? `Quel giorno a ${servizio} non era segnato pieno.` : 'Quel giorno non era segnato pieno.' });
+  }
+  annota('sold out', `${bot.dataItaliana(data)}${servizio ? ` a ${servizio}` : ''} torna prenotabile (${req.dallaSala ? 'dalla sala' : 'dalla pagina'})`);
+  const adesso = new Date();
+  res.json({ giorni: bot.giorniPieni(db, adesso), voci: bot.vociPiene(db, bot.config(db), adesso) });
 };
 app.delete('/api/bot/pieni/:data', rottaTogliPieno);
 
@@ -9277,6 +9416,10 @@ const rottaServizio = (req, res) => {
       .map((t) => ({ nome: t.nome, posti: t.posti, minimo: bot.minimoDi(t), soloSala: !!t.solo_sala })),
     gruppoMassimo: tavoli.reduce((m, t) => Math.max(m, t.posti), 0),
     soldOut: bot.ePieno(db, data), chiuso: bot.eChiuso(db, data),
+    // Cos'è pieno: '', 'tutto', 'pranzo' o 'cena' (`soldOut` resta «tutto il
+    // giorno», com'era), e i servizi che quel giorno ci sono: la barra della
+    // sala offre «solo pranzo» e «solo cena» quando ce ne sono due.
+    pieno: bot.servizioPieno(db, data), servizi: bot.serviziDelGiorno(cfg, data),
     // Chi aspetta un posto per questo giorno: la sala lo deve vedere, sia per
     // sapere che c'è richiesta, sia per chiamare a mano se vuole.
     attese: bot.listaDAttesa(db, data),
@@ -9338,11 +9481,14 @@ const rottaSettimana = (req, res) => {
     // che è un allarme per una cosa normalissima. Il giorno più pieno
     // dell'anno diventava quello che si vedeva meno.
     const bloccato = bot.giornoBloccato(db, data);
-    const soldOut = !!bloccato && bloccato.tipo === 'pieno';
+    // Pieno tutto il giorno, o un servizio solo ('pranzo', 'cena'): in nessuno
+    // dei due casi è una chiusura. `soldOut` resta «tutto il giorno».
+    const pieno = bot.servizioPieno(db, data);
+    const soldOut = pieno === 'tutto';
     // Gli altri locali di quel giorno (il bistrot del 25 ottobre): i loro
     // coperti si sommano alla capienza, e il giorno non è «chiuso» se c'è lui.
     const altri = bot.localiDi(cfg).altri.filter((x) => x.data === data);
-    const chiusoSala = !turni.length || (!!bloccato && !soldOut);
+    const chiusoSala = !turni.length || (!!bloccato && !pieno);
     const chiuso = chiusoSala && !altri.length;
     // ⚠️ Chi sta pagando TIENE il posto: se non contasse qui, il planning
     // scriverebbe «0 coperti» su una sera in cui il bot rifiuta i tavoli, e chi
@@ -9367,6 +9513,7 @@ const rottaSettimana = (req, res) => {
       turni: turni.length,
       chiuso,
       soldOut,
+      pieno,
       passato: data < oggi,
       oggi: data === oggi,
       coperti: coperti(righe),
