@@ -219,7 +219,8 @@ Oltre al Consenso Sì / No, ogni contatto ha **«Novità e offerte»**, separato
 - **Se non vuole le novità né via email né su WhatsApp, il Consenso va su «No» da solo** (e il
   «Sì» resta bloccato). Torna «Sì» da solo appena uno dei due canali torna «Sì, le vuole». Uno
   STOP, o un «No» messo da te, invece restano. Vale anche per chi scrive NO NEWSLETTER: le
-  prenotazioni col bot continuano, ma non gli arriva più la richiesta di recensione.
+  prenotazioni col bot continuano, e dopo una cena gli arriva ancora la richiesta di recensione
+  (non è una novità: riguarda la sua prenotazione). Con STOP, o con un «No» messo da te, no.
 - Negli elenchi dei destinatari chi non può ricevere **non compare**, e sotto c'è scritto quanti sono.
 - In fondo a ogni email c'è un collegamento per uscire: apre WhatsApp con **NO NEWSLETTER** già
   scritto, e il bot lo toglie dalle novità da solo. Le prenotazioni continuano: per fermare

@@ -7538,7 +7538,15 @@ function recensioniDaMandare(cfg, adesso) {
 
   // Un messaggio di questo tipo è una comunicazione commerciale: chi ha chiesto
   // di non ricevere più niente non lo riceve, punto.
-  const bloccati = new Set(db.prepare('SELECT telefono FROM contacts WHERE opt_out = 1').all()
+  // ⚠️ TRANNE chi è «Consenso: No» SOLO perché non vuole le novità (23 dicembre
+  // 2026, deciso dal titolare). «NO NEWSLETTER» vuol dire «niente newsletter»:
+  // la risposta che riceve è «le prenotazioni funzionano come sempre», e la
+  // domanda «com'è andata?» dopo una cena è della prenotazione, non una
+  // novità. Quel No lo mette il database da solo, col suo motivo
+  // (`MOTIVO_NIENTE_NOVITA`), ed è l'unico che qui non blocca: STOP e il No
+  // scelto a mano restano fuori, come prima. Un No senza motivo blocca.
+  const bloccati = new Set(db.prepare('SELECT * FROM contacts WHERE opt_out = 1').all()
+    .filter((c) => c.opt_out_motivo !== MOTIVO_NIENTE_NOVITA)
     .map((c) => normalizePhone(c.telefono)).filter(Boolean));
 
   const scelte = [];
