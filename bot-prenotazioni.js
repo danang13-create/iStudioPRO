@@ -394,6 +394,9 @@ function preparaDatabase(db) {
     const r = db.prepare('SELECT value FROM settings WHERE key = ?').get(chiave);
     if (r && vecchi.includes(r.value)) db.prepare('DELETE FROM settings WHERE key = ?').run(chiave);
   }
+  // Una frase che non esiste più (vedi `bot_t_tutto_pieno`): chi ha premuto
+  // «Salva le frasi» con la versione .3 ne ha una copia che nessuno legge.
+  db.prepare("DELETE FROM settings WHERE key = 'bot_t_pochi_posti'").run();
 
   // I menu che c'erano già, collegati alle esperienze (16 ottobre 2026): fino
   // a ieri un'esperienza senza menu scelto riceveva comunque quello generale,
@@ -489,6 +492,10 @@ function preparaDatabase(db) {
 // dalla storia del progetto — ogni frase che è stata riscritta lascia qui
 // dietro quella di prima.
 const TESTI_SUPERATI = {
+  // La frase della versione 2026.12.29.3, vissuta un giorno: non diceva per
+  // quante persone non c'è posto.
+  bot_t_tutto_pieno: [
+    'Per {data} non abbiamo più disponibilità 🙏\n\nHo passato la tua richiesta a una persona del locale: ti risponde appena possibile.',  ],
   // «Le parole del bot» (25 novembre 2026): le frasi di partenza riscritte
   // fase per fase, approvate dal titolare. Quelle riscritte da lui restano sue.
   bot_t_ora_orari: [
@@ -1226,16 +1233,15 @@ const PREDEFINITI = {
   // «i prossimi giorni» al posto della data: ma quella frase finisce con «Vuoi
   // scegliere un altro giorno?» (la sua, con «Ti propongo delle
   // alternative:») e sotto non arrivava NIENTE — non c'era nessun giorno da
-  // proporre. Due frasi sue, perché sono due cose diverse:
-  // - `pochi_posti`: per un gruppo più piccolo il posto c'è ancora. Non si
-  //   dice «mi dispiace, è pieno»: si dice quanti ne possiamo accogliere, e il
-  //   cliente risponde col numero. {persone} è quello chiesto, {posti} è
-  //   «2 persone» (o «1 persona»), {data} il giorno o «i prossimi giorni».
-  // - `tutto_pieno`: non c'è posto per nessuno. Il bot passa la richiesta a
-  //   una persona, e la frase lo deve DIRE: quando il bot ha già risposto il
-  //   server non aggiunge «ti passo a una persona» (vedi `passaAUnaPersona`).
-  bot_t_pochi_posti: 'Abbiamo ancora alcuni posti per {data}, ma non per {persone} persone: al massimo {posti}.\n\nSe ti va bene lo stesso, scrivimi per quante persone prenoto.',
-  bot_t_tutto_pieno: 'Per {data} non abbiamo più disponibilità 🙏\n\nHo passato la tua richiesta a una persona del locale: ti risponde appena possibile.',
+  // proporre. Ha una frase SUA, `bot_t_tutto_pieno`, che dice per QUANTE
+  // persone non c'è posto ({persone}) e che la richiesta va a una persona —
+  // e lo deve DIRE: quando il bot ha già risposto il server non aggiunge «ti
+  // passo a una persona» (vedi `passaAUnaPersona`).
+  // ⚠️ Per un giorno (versione .3) c'era anche `bot_t_pochi_posti`:
+  // «abbiamo ancora alcuni posti… al massimo 2 persone, scrivimi per quante
+  // prenoto». Tolta lo stesso giorno, dal titolare: a chi viene in tre non
+  // ha senso proporre di venire in due. Si dice che per tre non c'è posto.
+  bot_t_tutto_pieno: 'Per {data} non abbiamo disponibilità per {persone} persone 🙏\n\nHo passato la tua richiesta a una persona del locale: ti risponde appena possibile.',
   // La lista d'attesa, in quattro momenti: la proposta in coda a un «pieno»,
   // la conferma di essere in lista, l'avviso che un posto si è liberato, e le
   // due uscite (rinuncia, o posto ripreso da altri nel frattempo).
@@ -7797,7 +7803,7 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
     // riga non deve contare contro di lui nel cercare il posto nuovo.
     const opzioni = { escludiId: p.id, senzaPreavviso: true, ...perEsperienza({ esperienza: p.esperienza }) };
     const giorni = giorniDisponibili(db, cfg, p.persone, adesso, 5, opzioni);
-    if (!giorni.length) return nessunPosto({ esperienza: p.esperienza });
+    if (!giorni.length) return nessunPosto({ esperienza: p.esperienza }, p.persone);
     salvaStato(db, telefono, 'sposta_giorno', { id: p.id, persone: p.persone, giorni, ...(p.esperienza ? { esperienza: p.esperienza } : {}) });
     risposte.push(`${di('bot_t_sposta_quale', {
       data: dataItaliana(p.data), ora: oraColTurno(cfg, p.data, p.ora), persone: p.persone,
@@ -9074,13 +9080,6 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
     return presaLEsperienza(fra[scelta], { ...avanzato(dati), ...conServizio() });
   }
 
-  // «No» a «abbiamo ancora alcuni posti… al massimo 2 persone»: per il numero
-  // che voleva lui il posto non c'è. Non è un «non ho capito» e non si torna
-  // all'elenco delle esperienze: la richiesta va a una persona, che è l'unica
-  // che può decidere di aggiungere un tavolo.
-  if (stato.passo === 'persone' && dati.pochiPosti && personeDette(testo) === null && interpretaSiNo(testo) === false) {
-    return nessunPosto(dati);
-  }
   if ((stato.passo === 'persone' || stato.passo === 'giorno') && conEsperienze && dati.esperienza && !dati.fuoriSala) {
     const corretta = correggeLEsperienza();
     if (corretta) return corretta;
@@ -9295,42 +9294,23 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
     }
     return suoi.length === 1 ? dataItaliana(suoi[0]) : 'i prossimi giorni';
   }
-  // Non c'è posto per nessuno: lo si dice, e la richiesta va a una persona.
+  // Per quel numero di persone non c'è posto in nessun giorno: lo si dice —
+  // «non abbiamo disponibilità per 3 persone» — e la richiesta va a una
+  // persona. NON si propone un gruppo più piccolo (vedi `bot_t_tutto_pieno`).
   // ⚠️ NON si chiama `tuttoPieno`: quella esiste già, più su, ed è la proposta
   // della lista d'attesa per il GIORNO pieno. Due `function` con lo stesso
   // nome nello stesso blocco non danno errore: vince l'ultima, in silenzio. È
   // successo (29 dicembre 2026, versione .2, fermata dalla suite prima dei
   // clienti): chi trovava pieno l'ultimo turno non riceveva più la proposta
   // della lista, ma «non abbiamo più disponibilità». Una prova lo vieta.
-  function nessunPosto(d) {
-    risposte.push(di('bot_t_tutto_pieno', { data: diQualiGiorni(d) }));
+  function nessunPosto(d, persone = d.persone) {
+    // («per 1 persone» non si scrive: capita solo a locale colmo, ma capita.)
+    // Senza il numero (non dovrebbe capitare) la frase non dice «per persone».
+    risposte.push(di('bot_t_tutto_pieno', { data: diQualiGiorni(d), persone: persone || '' })
+      .replace(/\b1 persone\b/g, '1 persona').replace(/ per +persone\b/g, ''));
     esito.passaAUmano = true;
     azzeraStato(db, telefono);
     return esito;
-  }
-  // Per QUEL numero non c'è posto in nessun giorno. Prima di dire «pieno» si
-  // guarda se un gruppo più piccolo ci starebbe, dal più grande in giù: se sì
-  // lo si dice («abbiamo ancora alcuni posti… al massimo 2 persone») e si
-  // resta alla domanda delle persone, con tutto quello che era già stato
-  // detto. Il locale NON viene disturbato: il bot sta ancora prenotando.
-  // ⚠️ Solo se nel locale VUOTO quel gruppo ci starebbe. Dieci persone in una
-  // sala da sei coperti non hanno trovato «pochi posti»: sono un gruppo che
-  // il bot non può sedere, e va a una persona come prima. (Coi tavoli ci
-  // pensa già `personeMassimeBot`: oltre il tavolo più grande non si arriva qui.)
-  function senzaPostoPer(persone, giornoDetto, base, min) {
-    const entrerebbe = usaTavoli(db) || persone <= capienzaDi(db, cfg);
-    for (let n = persone - 1; entrerebbe && n >= Math.max(min, 1); n--) {
-      const suoi = giorniDisponibili(db, cfg, n, adesso, 2, perEsperienza(base));
-      if (!suoi.length) continue;
-      const { tentativi, cenni, persone: chieste, ...resto } = base;
-      salvaStato(db, telefono, 'persone', { ...resto, ...(giornoDetto ? { giornoDetto } : {}), pochiPosti: persone });
-      risposte.push(di('bot_t_pochi_posti', {
-        persone, posti: n === 1 ? '1 persona' : `${n} persone`,
-        data: suoi.length === 1 ? dataItaliana(suoi[0]) : 'i prossimi giorni',
-      }));
-      return esito;
-    }
-    return nessunPosto(base);
   }
 
   // ⚠️ Non resta nessun giorno da proporre (24 novembre 2026). Succede a chi
@@ -9452,7 +9432,7 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
     // L'esperienza viaggia con la prenotazione: i suoi giorni, i suoi orari.
     const conE = nomeEsperienza(base);
     const giorni = giorniDisponibili(db, cfg, persone, adesso, 5, perEsperienza(base));
-    if (!giorni.length) return senzaPostoPer(persone, giornoDetto, base, min);
+    if (!giorni.length) return nessunPosto(base, persone);
     // Il giorno l'ha già detto: non si richiede. Se non è fra quelli con
     // posto, `scegliGiorno` dice perché (pieno, chiuso, o un giorno in cui
     // l'esperienza scelta non c'è) e propone le alternative — meglio di
