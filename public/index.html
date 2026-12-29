@@ -2297,6 +2297,21 @@
         </div>
         <p id="tav-esito" class="conteggio" role="status" style="margin:8px 0 0"></p>
         <div id="pren-tavoli" class="tavoli-elenco"></div>
+        <!-- Le sale a parte («Saletta»): un nome, non un tavolo. Chi è seduto lì
+             non occupa i tavoli della sala, e il bot continua a darli. -->
+        <div style="margin-top:16px">
+          <label>Sale a parte
+            <input id="cfg-bot_sale_a_parte" autocomplete="off" maxlength="120" placeholder="per esempio: Saletta">
+            <span class="conteggio" style="margin:0">Una saletta, un dehors, una terrazza. Nella riga della prenotazione,
+              toccando <b>Tavolo</b>, compaiono in fondo all'elenco: chi è seduto lì <b>non occupa i tavoli della sala</b>,
+              quindi il bot continua a darli. Ci stanno più prenotazioni insieme: quante, lo decidi tu.
+              Più nomi separati da una virgola; vuoto, nessuna.</span>
+          </label>
+          <div class="barra-salva">
+            <button class="btn" id="sale-salva" type="button">Salva</button>
+            <span id="sale-salvato" class="conteggio" style="margin:0;align-self:center"></span>
+          </div>
+        </div>
         <!-- Senza tavoli il bot conta a coperti, come ha sempre fatto: questi due
              numeri servono solo finché l'elenco qui sopra è vuoto. -->
         <div id="coperti-senza-tavoli">
@@ -6337,6 +6352,8 @@ const CFG_CAMPI = ['bot_locale', 'bot_assistente', 'bot_menu_link', 'bot_menu_de
   // distanza di alcune chiavi qui sopra dall'inizio dell'elenco, e quelle
   // dell'email devono restare in fondo.
   'bot_feste_link', 'bot_feste_parole',
+  // Le sale a parte («Saletta»), nella card dei tavoli: qui per lo stesso motivo.
+  'bot_sale_a_parte',
   'bot_email_oggetto', 'bot_email_testo', 'bot_email_logo', 'bot_email_html'];
 // Cosa mostrare al posto del numero. Con gli indirizzi interni di WhatsApp
 // (@lid, @c.us) il numero può non essere noto: meglio dirlo che far leggere
@@ -7057,6 +7074,7 @@ async function caricaServizio() {
   const d = await (await fetch('/api/bot/prenotazioni?data=' + encodeURIComponent(data))).json();
   // I tavoli del locale (dal più piccolo), per la tendina dei tavoli.
   tavoliDelLocale = d.tavoli || [];
+  Turni.impostaSale(d.sale || []);   // «Saletta»: in fondo alla tendina del tavolo
   esperienzeDelLocale = d.esperienze || [];
   localiDelGiorno = d.locali || null;
   // Una scheda per turno, con la barra dei tavoli — e il cartello del sold out
@@ -9280,6 +9298,8 @@ async function salvaConfigBot(doveDirlo) {
   if (r.ok && d.locali) { localiToccati = false; mostraLocali(d); }
   // L'indirizzo da scrivere sul tablet cambia insieme all'interruttore.
   if (d.impostazioni) mostraIndirizzoSala(d.impostazioni);
+  // Le sale a parte tornano come le ha salvate il server: pulite, senza doppi.
+  if (r.ok && d.impostazioni && $('#cfg-bot_sale_a_parte')) $('#cfg-bot_sale_a_parte').value = d.impostazioni.bot_sale_a_parte || '';
   caricaServizio();
 }
 
@@ -9295,6 +9315,7 @@ $('#sala-salva').addEventListener('click', () => salvaConfigBot('sala-salvato'))
 $('#fasce-salva').addEventListener('click', () => salvaConfigBot('fasce-salvato'));
 $('#slot-salva').addEventListener('click', () => salvaConfigBot('slot-salvato'));
 $('#coperti-salva').addEventListener('click', () => salvaConfigBot('coperti-salvato'));
+$('#sale-salva').addEventListener('click', () => salvaConfigBot('sale-salvato'));
 
 // ═══ Gli orari di apertura ═══
 // Una riga per giorno, dal lunedì: è l'ordine in cui un ristoratore pensa la

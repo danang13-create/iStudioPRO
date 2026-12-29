@@ -812,6 +812,11 @@ const PREDEFINITI = {
   // niente: vedi `postoPer`.
   bot_coperti_turno: '40',
   bot_coperti_liberi: '0',
+  // Le sale a parte (29 dicembre 2026, dal titolare: «la possibilità di
+  // segnare "Saletta" come tavolo assegnato»). Una saletta, un dehors: chi è
+  // seduto lì NON occupa i tavoli della sala. Nomi separati da una virgola;
+  // vuoto, nessuna. Vedi `saleAParte`.
+  bot_sale_a_parte: 'Saletta',
   bot_max_persone: '8',
   bot_min_persone: '1',
 
@@ -2954,10 +2959,13 @@ function prenotazioniSovrapposte(db, cfg, iso, ora, escludiId) {
   // durata si alza all'una e mezza, cioè occupa un turno dell'una del giorno
   // DOPO. Contando solo le righe della data richiesta quel tavolo spariva, e
   // in una notte di Capodanno lo stesso posto veniva promesso due volte.
+  // ⚠️ E chi è seduto in una sala a parte («Saletta») non c'è: non occupa né
+  // i tavoli né i coperti della sala (vedi `saleAParte`).
+  const aParte = sedutoAParte(db, cfg);
   return [
     ...righeDel(iso).filter(siSovrappone(0, fasceOggi)),
     ...righeDel(ieri).filter(siSovrappone(1440, fasceIeri)),
-  ];
+  ].filter((r) => !aParte(r.tavolo));
 }
 
 // Un anno avanti è il limite oltre il quale una prenotazione non è più una
@@ -3027,6 +3035,57 @@ function chiaveTavolo(nome) {
 
 function tavoliDi(db) {
   return db.prepare('SELECT * FROM bot_tavoli ORDER BY ordine, id').all();
+}
+
+// ---------------------------------------------------------------------------
+//  Le sale a parte: «Saletta»
+// ---------------------------------------------------------------------------
+//  Dal titolare (29 dicembre 2026): poter segnare «Saletta» come tavolo
+//  assegnato. Il campo del tavolo è sempre stato libero, e «Saletta» ci si
+//  poteva già scrivere: ma un nome che fra i tavoli non c'è il bot lo contava
+//  lo stesso NELLA SALA, al tavolo più piccolo che basta (vedi
+//  `occupazioneTavoli`: «quelle persone si siedono da qualche parte»). Per
+//  «terrazza» scritto a caso è la scelta prudente. Per una saletta è
+//  sbagliata: il gruppo da diciotto del primo dell'anno, seduto in saletta,
+//  toglieva tre tavoli alla sala, e il bot diceva di no a chi ci stava.
+//
+//  Una sala a parte è un NOME dichiarato nella piattaforma (card «Tavoli»):
+//  - nella tendina del tavolo compare sotto i tavoli, sempre sceglibile;
+//  - chi ce l'ha scritto NON occupa tavoli né coperti della sala
+//    (`prenotazioniSovrapposte` non lo vede), quindi il bot continua a darli;
+//  - non ha misura e non è «di qualcuno»: ci stanno più prenotazioni insieme,
+//    e quante ce ne stanno lo sa chi la apparecchia;
+//  - non è «un tavolo che non riconosco» e non è «senza tavolo» negli avvisi.
+//  Il bot non ci mette nessuno da sé: il tavolo lo scrive la sala.
+//
+//  ⚠️ Un TAVOLO con lo stesso nome vince: chi ha messo «Saletta» fra i tavoli
+//  (da 8 a 12, solo sala) ha scelto di contarla come un tavolo, e resta così.
+function nomiSaleAParte(cfg) {
+  return String((cfg && cfg.bot_sale_a_parte) || '').split(',')
+    .map((x) => x.replace(/\s+/g, ' ').trim().slice(0, 20)).filter(Boolean).slice(0, 12);
+}
+function saleAParte(db, cfg, tavoli = tavoliDi(db)) {
+  const viste = new Set(tavoli.map((t) => chiaveTavolo(t.nome)));
+  return nomiSaleAParte(cfg).filter((n) => {
+    const k = chiaveTavolo(n);
+    if (viste.has(k)) return false;
+    viste.add(k);
+    return true;
+  });
+}
+// «Questo tavolo è una sala a parte?», per chi lo chiede riga per riga. I
+// tavoli si leggono solo se un nome combacia: è sulla strada di ogni
+// messaggio del bot (`prenotazioniSovrapposte`), e quasi nessuna riga è a parte.
+function sedutoAParte(db, cfg) {
+  const nomi = nomiSaleAParte(cfg).map(chiaveTavolo);
+  if (!nomi.length) return () => false;
+  let vere = null;
+  return (tavolo) => {
+    const k = chiaveTavolo(tavolo);
+    if (!k || !nomi.includes(k)) return false;
+    if (!vere) vere = new Set(saleAParte(db, cfg).map(chiaveTavolo));
+    return vere.has(k);
+  };
 }
 
 function usaTavoli(db) {
@@ -3158,10 +3217,11 @@ function tavoloCheResta(db, cfg, iso, ora, attuale, escludiId) {
 // senza, o con un nome che fra i tavoli non c'è (un tavolo tolto, scritto
 // male). Vuoto se il locale non ha elencato i tavoli: lì il numero non serve
 // a contare, e un avviso su una cosa che nessuno ha chiesto è rumore.
-function daAssegnare(db, iso) {
+function daAssegnare(db, iso, cfg = config(db)) {
   const tavoli = tavoliDi(db);
   if (!tavoli.length) return { senza: [], sconosciuti: [] };
-  const nomi = new Set(tavoli.map((t) => chiaveTavolo(t.nome)));
+  // Una sala a parte è un posto che si conosce: non è «scritto male».
+  const nomi = new Set([...tavoli.map((t) => t.nome), ...saleAParte(db, cfg, tavoli)].map(chiaveTavolo));
   // Chi è in un altro locale un tavolo di qui non ce l'ha, e non lo aspetta.
   const vive = db.prepare('SELECT * FROM prenotazioni WHERE data = ? AND fuori_sala = 0 AND stato IN ' + dentro(STATI_VIVI)
     + ' ORDER BY ora, id').all(iso);
@@ -3270,7 +3330,21 @@ function riepilogoDellaSala(db, cfg, iso) {
   const conTavoli = tavoli.length > 0;
   const totale = conTavoli ? tavoli.length : capienzaDi(db, cfg);
   const passo = passoDi(cfg);
-  const vive = db.prepare('SELECT id, ora, persone, tavolo FROM prenotazioni WHERE data = ? AND fuori_sala = 0 AND stato IN ' + dentro(STATI_VIVI)).all(iso);
+  const tutte = db.prepare('SELECT id, ora, persone, tavolo FROM prenotazioni WHERE data = ? AND fuori_sala = 0 AND stato IN ' + dentro(STATI_VIVI)).all(iso);
+  // Chi è in una sala a parte («Saletta») non sta ai tavoli della sala: le
+  // schede contano la sala, e loro si dicono accanto — «+18 Saletta» — perché
+  // alla cucina quei coperti servono lo stesso.
+  const aParte = sedutoAParte(db, cfg);
+  const vive = tutte.filter((r) => !aParte(r.tavolo));
+  const fuori = tutte.filter((r) => aParte(r.tavolo));
+  const sale = saleAParte(db, cfg, tavoli);
+  const inPiu = (lista) => {
+    if (!lista.length) return null;
+    const chiavi = [...new Set(lista.map((r) => chiaveTavolo(r.tavolo)))];
+    return { coperti: lista.reduce((n, r) => n + r.persone, 0),
+             dove: chiavi.length === 1 ? (sale.find((n) => chiaveTavolo(n) === chiavi[0]) || 'a parte') : 'a parte' };
+  };
+  const dettoInPiu = (piu) => (piu ? ` · +${piu.coperti} ${piu.dove}` : '');
   // Quante aspettano ancora il numero del tavolo (vedi `daAssegnare`).
   const nomi = new Set(tavoli.map((x) => chiaveTavolo(x.nome)));
   const senzaTavolo = (lista) => (conTavoli ? lista.filter((r) => !nomi.has(chiaveTavolo(r.tavolo))).length : 0);
@@ -3285,11 +3359,13 @@ function riepilogoDellaSala(db, cfg, iso) {
     const sue = fasce.filter((f) => f.servizio === servizio);
     const delServizio = vive.filter((r) => servizioDellOra(cfg, iso, r.ora) === servizio);
     const coperti = delServizio.reduce((n, r) => n + r.persone, 0);
+    const fuoriServizio = fuori.filter((r) => servizioDellOra(cfg, iso, r.ora) === servizio);
     if (!sue.length) {
       // ⚠️ Chiuso, ma con gente dentro: è il caso che spariva. Si dice.
-      if (delServizio.length) {
-        righe.push({ servizio, etichetta: `${NOMI[servizio]} (chiuso)`, testo: `⚠️ ${cop(coperti)} prenotati`,
-                     pieno: false, occupati: 0, totale, coperti, senzaTavolo: senzaTavolo(delServizio),
+      if (delServizio.length || fuoriServizio.length) {
+        const piu = inPiu(fuoriServizio);
+        righe.push({ servizio, etichetta: `${NOMI[servizio]} (chiuso)`, testo: `⚠️ ${cop(coperti)} prenotati${dettoInPiu(piu)}`,
+                     pieno: false, occupati: 0, totale, coperti, aParte: piu, senzaTavolo: senzaTavolo(delServizio),
                      tipo: 'chiuso', turno: null, orario: '', unita: conTavoli ? 'tavoli' : 'coperti' });
       }
       continue;
@@ -3308,7 +3384,9 @@ function riepilogoDellaSala(db, cfg, iso) {
         // Al turno va chi arriva da quell'ora fino al turno dopo: un orario
         // scritto a mano a metà fra due turni sta in quello cominciato.
         const fino = orari[i + 1] ? inMinuti(orari[i + 1]) : Infinity;
-        const loro = delServizio.filter((r) => (i === 0 || inMinuti(r.ora) >= inMinuti(o)) && inMinuti(r.ora) < fino);
+        const delTurno = (r) => (i === 0 || inMinuti(r.ora) >= inMinuti(o)) && inMinuti(r.ora) < fino;
+        const loro = delServizio.filter(delTurno);
+        const piu = inPiu(fuoriServizio.filter(delTurno));
         const coperti = loro.reduce((n, r) => n + r.persone, 0);
         const occupati = occupatiAlle(o);
         const pieno = occupati >= totale;
@@ -3317,9 +3395,9 @@ function riepilogoDellaSala(db, cfg, iso) {
         // Il numero solo se i turni sono più di uno (vedi `turnoDellOra`).
         const numerato = fissa && fissa.turno && orari.length > 1;
         righe.push({ servizio, etichetta: `${NOMI[servizio]} ${numerato ? `· ${i + 1}° turno ` : ''}${fascia}`,
-                     testo: conTavoli ? `${misura(occupati)} · ${cop(coperti)}${pieno ? ' · pieno' : ''}`
-                       : `${misura(occupati)} coperti${pieno ? ' · pieno' : ''}`,
-                     pieno, occupati, totale, coperti, senzaTavolo: senzaTavolo(loro),
+                     testo: (conTavoli ? `${misura(occupati)} · ${cop(coperti)}${pieno ? ' · pieno' : ''}`
+                       : `${misura(occupati)} coperti${pieno ? ' · pieno' : ''}`) + dettoInPiu(piu),
+                     pieno, occupati, totale, coperti, aParte: piu, senzaTavolo: senzaTavolo(loro),
                      tipo: fissa && fissa.turno ? 'turno' : 'orario', turno: numerato ? i + 1 : null,
                      orario: fascia, unita: conTavoli ? 'tavoli' : 'coperti' });
       });
@@ -3339,10 +3417,11 @@ function riepilogoDellaSala(db, cfg, iso) {
         return Math.max(m, conTavoli ? tavoliPresiDa(insieme, tavoli).size : insieme.reduce((n, x) => n + x.persone, 0));
       }, 0);
       const pieno = picco >= totale;
+      const piu = inPiu(fuoriServizio);
       righe.push({ servizio, etichetta: `${NOMI[servizio]} ${orari[0]}${orari.length > 1 ? `–${orari[orari.length - 1]}` : ''}`,
-                   testo: !delServizio.length ? 'nessuna prenotazione'
-                     : `${cop(coperti)} · al massimo ${misura(picco)} insieme${pieno ? ' · pieno' : ''}`,
-                   pieno, occupati: picco, totale, coperti, senzaTavolo: senzaTavolo(delServizio),
+                   testo: (!delServizio.length ? 'nessuna prenotazione'
+                     : `${cop(coperti)} · al massimo ${misura(picco)} insieme${pieno ? ' · pieno' : ''}`) + dettoInPiu(piu),
+                   pieno, occupati: picco, totale, coperti, aParte: piu, senzaTavolo: senzaTavolo(delServizio),
                    tipo: 'servizio', turno: null,
                    orario: `${orari[0]}${orari.length > 1 ? `–${orari[orari.length - 1]}` : ''}`,
                    unita: conTavoli ? 'tavoli' : 'coperti' });
@@ -10300,7 +10379,7 @@ module.exports = {
   oraDetta,
   fasceDi, fasceValide, fasceDaiTurni, slotValidi, slotDi, slotDelGiorno, fasceDelGiorno, fineDelTavolo, passoDi, giriDelGiorno, FASCE_PER_GIORNO,
   servizioDellOra, servizioDetto, servizioPerOrario, elencoTurni, SERVIZI, turnoDellOra, numeroDaDire, rigaTurno, oraColTurno, arrivoDetto, fasciaDetta, ordinaleDi, interpretaTurno,
-  tavoliDi, usaTavoli, capienzaDi, tavoliPresiNelGiorno, trovaTavolo, postoPer, ciStanno, gruppoMassimo, tavoliLiberi,
+  tavoliDi, nomiSaleAParte, saleAParte, sedutoAParte, usaTavoli, capienzaDi, tavoliPresiNelGiorno, trovaTavolo, postoPer, ciStanno, gruppoMassimo, tavoliLiberi,
   chiTieneIlTavolo, chiaveTavolo, riepilogoDelGiorno, numeroDelTurno, tavoloCheResta, daAssegnare, tavoliPresiPer, minimoDi, adattoA, personeMassimeBot, prenotazioniSovrapposte, POSTI_MASSIMI_TAVOLO,
   importoDaPagare, regolaDelPagamento, pagamentoInUso,
   serveIlPagamento,

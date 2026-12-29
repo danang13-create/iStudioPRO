@@ -1190,6 +1190,7 @@ async function caricaGiorno() {
   if (d.error) return;
   // I tavoli del locale (dal più piccolo) e le righe, per la tendina dei tavoli.
   tavoliDelLocale = d.tavoli || [];
+  Turni.impostaSale(d.sale || []);   // «Saletta»: in fondo alla tendina del tavolo
   esperienzeDelLocale = d.esperienze || [];
   localiDelGiorno = d.locali || null;
   righeDelGiorno = d.righe || [];

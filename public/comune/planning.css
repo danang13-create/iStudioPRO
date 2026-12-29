@@ -150,6 +150,9 @@
 }
 .tv-testa { font-size: .82rem; color: var(--grigio); margin: 2px 2px 8px; }
 .tv-gruppo + .tv-gruppo { margin-top: 10px; }
+/* Le sale a parte («Saletta») stanno in fondo, staccate da quello che c'è sopra:
+   un tavolo, il tasto «Mostra anche…» o l'avviso che nessun tavolo basta. */
+.tv-sale { margin-top: 12px; }
 .tv-titolo { font-size: .7rem; font-weight: 700; text-transform: uppercase; letter-spacing: .05em;
              color: var(--grigio); margin: 0 2px 6px; }
 .tv-chips { display: grid; grid-template-columns: repeat(auto-fill, minmax(88px, 1fr)); gap: 6px; }

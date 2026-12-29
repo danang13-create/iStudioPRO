@@ -242,8 +242,11 @@ window.Turni = (function () {
     // Quante prenotazioni di questo turno aspettano ancora il numero del tavolo.
     const daAssegnare = r.senzaTavolo > 0
       ? `<div class="tg-da-assegnare">⚠️ ${r.senzaTavolo} senza tavolo</div>` : '';
+    // Chi è in una sala a parte («+18 Saletta»): non sta nel numero grande,
+    // che conta la sala, ma alla cucina quei coperti servono.
     const sotto = [
       r.tipo === 'chiuso' ? 'il servizio è chiuso' : (r.unita === 'tavoli' ? coperti : ''),
+      r.aParte ? `+${r.aParte.coperti} ${r.aParte.dove}` : '',
       r.tipo === 'servizio' ? 'al massimo insieme' : '',
       stato === 'pieno' ? 'pieno' : stato === 'quasi' ? 'quasi pieno' : '',
     ].filter(Boolean).join(' · ');
@@ -359,8 +362,33 @@ window.Turni = (function () {
   // grande — salvo che nessun tavolo del locale sia della misura giusta.
   const minimoT = (t) => Math.max(1, Number(t.minimo) || 1);
   const giustoT = (t, n) => minimoT(t) <= n && n <= t.posti;
+  //
+  // ── Le sale a parte («Saletta») ──
+  // Dal titolare (29 dicembre 2026): segnare «Saletta» come tavolo assegnato.
+  // Stanno in fondo alla tendina, in un gruppo loro: non hanno misura, non
+  // sono mai «di qualcuno» (ci stanno più prenotazioni insieme) e chi è lì
+  // non occupa i tavoli della sala. I nomi arrivano col giorno (`d.sale`) e
+  // la pagina li passa una volta con `impostaSale`.
+  let sale = [];
+  function impostaSale(lista) { sale = Array.isArray(lista) ? lista.filter(Boolean).map(String) : []; }
+  function gruppoSale(valore, filtro) {
+    const cerca = chiaveT(filtro);
+    const visibili = sale.filter((n) => !cerca || chiaveT(n).startsWith(cerca));
+    if (!visibili.length) return '';
+    return `<div class="tv-gruppo tv-sale">
+          <div class="tv-titolo">A parte · non occupa i tavoli della sala</div>
+          <div class="tv-chips">${visibili.map((n) => {
+            const suo = !!valore && chiaveT(n) === chiaveT(valore);
+            return `<button type="button" class="tv-chip${suo ? ' suo' : ''}" data-scegli="${sicuro(n)}" aria-pressed="${suo}"
+        title="${sicuro(`${n}: una sala a parte. Chi è seduto qui non occupa i tavoli della sala.`)}"><b>${sicuro(n)}</b><small>${suo ? '✓ assegnato' : 'a parte'}</small></button>`;
+          }).join('')}</div>
+        </div>`;
+  }
+  const togli = (valore) => (valore ? '<button type="button" class="tv-togli" data-scegli="">Togli il tavolo</button>' : '');
   function elencoTavoli({ tavoli = [], presi, persone = 0 } = {}, valore = '', filtro = '', conAltri = false) {
-    if (!tavoli.length) return '';
+    const leSale = gruppoSale(valore, filtro);
+    // Senza tavoli elencati la tendina c'è solo se c'è una sala a parte.
+    if (!tavoli.length) return leSale ? leSale + togli(valore) : '';
     const diChi = new Map((presi || []).map((p) => [chiaveT(p.nome), p]));
     const minimoVale = tavoli.some((t) => giustoT(t, persone));
     const stretto = (t) => t.posti < persone;
@@ -385,10 +413,12 @@ window.Turni = (function () {
         grandi.length ? conta(grandi.length, 'grande', 'grandi') : '',
       ].filter(Boolean).join(' e ')}</button>` : '';
     if (!visibili.length && cerca) {
+      // Chi scrive «sal…» trova la saletta, non «non è fra i tavoli».
+      if (leSale) return leSale + togli(valore);
       return `<p class="tv-vuoto">«${sicuro(String(filtro).trim())}» non è fra i tavoli del locale: se lo lasci, si salva scritto così.</p>`;
     }
     if (!visibili.length) {
-      return `<p class="tv-vuoto">Nessun tavolo del locale ha ${persone} posti: in sala si uniscono, e il numero lo scrivi a mano.</p>` + altri;
+      return `<p class="tv-vuoto">Nessun tavolo del locale ha ${persone} posti: in sala si uniscono, e il numero lo scrivi a mano.</p>` + altri + leSale;
     }
     const chip = (t) => {
       const p = diChi.get(chiaveT(t.nome));
@@ -412,7 +442,8 @@ window.Turni = (function () {
           <div class="tv-chips">${visibili.filter((t) => chiaveMisura(t) === k).map(chip).join('')}</div>
         </div>`).join('')
       + altri
-      + (valore ? '<button type="button" class="tv-togli" data-scegli="">Togli il tavolo</button>' : '');
+      + leSale
+      + togli(valore);
   }
 
   let aperta = null;   // { campo, pannello, filtro, disegna, posiziona }
@@ -462,8 +493,8 @@ window.Turni = (function () {
     const apri = () => {
       if (aperta && aperta.campo === campo) return;
       chiudiTavoli();
-      // Senza tavoli elencati resta il campo e basta.
-      if (!((dammi() || {}).tavoli || []).length) return;
+      // Senza tavoli elencati (e senza sale a parte) resta il campo e basta.
+      if (!((dammi() || {}).tavoli || []).length && !sale.length) return;
       const pannello = document.createElement('div');
       pannello.className = 'tv-pannello';
       pannello.setAttribute('role', 'dialog');
@@ -547,6 +578,6 @@ window.Turni = (function () {
   }
 
   return { dellaGiornata, riempi, riempiPersone, vociPersone, liberiPer, capienza, dimentica, opzioniOrari, disegnaRiepilogo,
-           aggiornaRiepilogo, sceltaTavolo, elencoTavoli, chiudiTavoli, etichettaLocale,
+           aggiornaRiepilogo, sceltaTavolo, elencoTavoli, impostaSale, chiudiTavoli, etichettaLocale,
            MOTIVI_ANNULLAMENTO, collegaMotivo, cancellataDetta };
 })();

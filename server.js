@@ -8582,6 +8582,23 @@ app.post('/api/bot/impostazioni', (req, res) => {
     valori.bot_sala_password = valori.bot_sala_password.trim();
   }
 
+  // Le sale a parte («Saletta»): i nomi puliti, uno per volta. Un nome che è
+  // già un TAVOLO resterebbe un tavolo (vedi `saleAParte` nel motore), e chi
+  // l'ha scritto qui crederebbe il contrario: si dice.
+  if (typeof valori.bot_sale_a_parte === 'string') {
+    // (Di due scritti uguali resta il primo, com'è scritto: «Saletta, saletta».)
+    const viste = new Set();
+    const nomi = bot.nomiSaleAParte({ bot_sale_a_parte: valori.bot_sale_a_parte })
+      .filter((n) => !viste.has(bot.chiaveTavolo(n)) && viste.add(bot.chiaveTavolo(n)));
+    const deiTavoli = new Set(bot.tavoliDi(db).map((t) => bot.chiaveTavolo(t.nome)));
+    const doppio = nomi.find((n) => deiTavoli.has(bot.chiaveTavolo(n)));
+    if (doppio) {
+      return res.status(400).json({ error: `«${doppio}» è già fra i tavoli qui sopra: lì conta come un tavolo. `
+        + 'Per farne una sala a parte, toglilo dai tavoli e poi salva di nuovo.' });
+    }
+    valori.bot_sale_a_parte = nomi.join(', ');
+  }
+
   // ⚠️ Sala accesa senza password non accende niente: `salaAccesa()` chiede
   // tutte e due le cose, e la pagina risponde «non è attiva». Chi ha appena
   // spuntato la casella non ha modo di collegare quel messaggio al campo
@@ -9412,7 +9429,7 @@ const rottaServizio = (req, res) => {
     // sala. Solo da oggi in avanti — di una serata passata non si assegna più
     // niente — e solo coi tavoli elencati.
     daAssegnare: data >= bot.comeData(new Date()) ? (() => {
-      const a = bot.daAssegnare(db, data);
+      const a = bot.daAssegnare(db, data, cfg);
       return { senza: a.senza.length,
                sconosciuti: a.sconosciuti.map((r) => ({ id: r.id, tavolo: r.tavolo, nome: bot.nomeInSala(r) })) };
     })() : null,
@@ -9423,6 +9440,9 @@ const rottaServizio = (req, res) => {
     tavoli: [...tavoli].sort((x, y) => x.posti - y.posti || bot.minimoDi(x) - bot.minimoDi(y) || x.ordine - y.ordine || x.id - y.id)
       .map((t) => ({ nome: t.nome, posti: t.posti, minimo: bot.minimoDi(t), soloSala: !!t.solo_sala })),
     gruppoMassimo: tavoli.reduce((m, t) => Math.max(m, t.posti), 0),
+    // Le sale a parte («Saletta»): nella tendina del tavolo stanno sotto i
+    // tavoli, e chi è lì non occupa la sala (vedi `saleAParte` nel motore).
+    sale: bot.saleAParte(db, cfg, tavoli),
     soldOut: bot.ePieno(db, data), chiuso: bot.eChiuso(db, data),
     // Cos'è pieno: '', 'tutto', 'pranzo' o 'cena' (`soldOut` resta «tutto il
     // giorno», com'era), e i servizi che quel giorno ci sono: la barra della
