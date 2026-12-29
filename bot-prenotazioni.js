@@ -1221,6 +1221,21 @@ const PREDEFINITI = {
   bot_t_ora_piena: 'Mi dispiace, alle {ora} siamo già al completo.\n\nEcco gli orari ancora liberi:\n',
   bot_t_ora_tardi: 'Per le {ora} non è possibile.\n\nEcco gli orari ancora liberi:\n',
   bot_t_completo: 'Mi dispiace, per {data} non abbiamo più disponibilità.\n\nVuoi scegliere un altro giorno?\n\n',
+  // ⚠️ Per quel numero di persone non c'è posto in NESSUN giorno (29 dicembre
+  // 2026, dal titolare, con la schermata). Prima usciva `bot_t_completo` con
+  // «i prossimi giorni» al posto della data: ma quella frase finisce con «Vuoi
+  // scegliere un altro giorno?» (la sua, con «Ti propongo delle
+  // alternative:») e sotto non arrivava NIENTE — non c'era nessun giorno da
+  // proporre. Due frasi sue, perché sono due cose diverse:
+  // - `pochi_posti`: per un gruppo più piccolo il posto c'è ancora. Non si
+  //   dice «mi dispiace, è pieno»: si dice quanti ne possiamo accogliere, e il
+  //   cliente risponde col numero. {persone} è quello chiesto, {posti} è
+  //   «2 persone» (o «1 persona»), {data} il giorno o «i prossimi giorni».
+  // - `tutto_pieno`: non c'è posto per nessuno. Il bot passa la richiesta a
+  //   una persona, e la frase lo deve DIRE: quando il bot ha già risposto il
+  //   server non aggiunge «ti passo a una persona» (vedi `passaAUnaPersona`).
+  bot_t_pochi_posti: 'Abbiamo ancora alcuni posti per {data}, ma non per {persone} persone: al massimo {posti}.\n\nSe ti va bene lo stesso, scrivimi per quante persone prenoto.',
+  bot_t_tutto_pieno: 'Per {data} non abbiamo più disponibilità 🙏\n\nHo passato la tua richiesta a una persona del locale: ti risponde appena possibile.',
   // La lista d'attesa, in quattro momenti: la proposta in coda a un «pieno»,
   // la conferma di essere in lista, l'avviso che un posto si è liberato, e le
   // due uscite (rinuncia, o posto ripreso da altri nel frattempo).
@@ -7782,12 +7797,7 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
     // riga non deve contare contro di lui nel cercare il posto nuovo.
     const opzioni = { escludiId: p.id, senzaPreavviso: true, ...perEsperienza({ esperienza: p.esperienza }) };
     const giorni = giorniDisponibili(db, cfg, p.persone, adesso, 5, opzioni);
-    if (!giorni.length) {
-      risposte.push(di('bot_t_completo', { data: 'i prossimi giorni' }));
-      esito.passaAUmano = true;
-      azzeraStato(db, telefono);
-      return esito;
-    }
+    if (!giorni.length) return nessunPosto({ esperienza: p.esperienza });
     salvaStato(db, telefono, 'sposta_giorno', { id: p.id, persone: p.persone, giorni, ...(p.esperienza ? { esperienza: p.esperienza } : {}) });
     risposte.push(`${di('bot_t_sposta_quale', {
       data: dataItaliana(p.data), ora: oraColTurno(cfg, p.data, p.ora), persone: p.persone,
@@ -9064,6 +9074,13 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
     return presaLEsperienza(fra[scelta], { ...avanzato(dati), ...conServizio() });
   }
 
+  // «No» a «abbiamo ancora alcuni posti… al massimo 2 persone»: per il numero
+  // che voleva lui il posto non c'è. Non è un «non ho capito» e non si torna
+  // all'elenco delle esperienze: la richiesta va a una persona, che è l'unica
+  // che può decidere di aggiungere un tavolo.
+  if (stato.passo === 'persone' && dati.pochiPosti && personeDette(testo) === null && interpretaSiNo(testo) === false) {
+    return nessunPosto(dati);
+  }
   if ((stato.passo === 'persone' || stato.passo === 'giorno') && conEsperienze && dati.esperienza && !dati.fuoriSala) {
     const corretta = correggeLEsperienza();
     if (corretta) return corretta;
@@ -9264,6 +9281,58 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
     return esito;
   }
 
+  // Di quali giorni si parla quando non c'è posto: IL giorno, se l'esperienza
+  // scelta ne ha uno solo (il menu del primo dell'anno) — «per i prossimi
+  // giorni» a chi ha chiesto il pranzo di Capodanno non vuol dire niente —
+  // sennò «i prossimi giorni».
+  function diQualiGiorni(d) {
+    const e = esperienzaScelta(d || {});
+    if (!e || diTuttiIGiorni(e)) return 'i prossimi giorni';
+    const suoi = [];
+    for (let i = 0; i <= num(cfg.bot_max_giorni, 60) && suoi.length < 2; i++) {
+      const iso = comeData(piuGiorni(adesso, i));
+      if (!eChiuso(db, iso) && turniAmmessi(cfg, iso, e, turniDelGiorno(cfg, iso)).length) suoi.push(iso);
+    }
+    return suoi.length === 1 ? dataItaliana(suoi[0]) : 'i prossimi giorni';
+  }
+  // Non c'è posto per nessuno: lo si dice, e la richiesta va a una persona.
+  // ⚠️ NON si chiama `tuttoPieno`: quella esiste già, più su, ed è la proposta
+  // della lista d'attesa per il GIORNO pieno. Due `function` con lo stesso
+  // nome nello stesso blocco non danno errore: vince l'ultima, in silenzio. È
+  // successo (29 dicembre 2026, versione .2, fermata dalla suite prima dei
+  // clienti): chi trovava pieno l'ultimo turno non riceveva più la proposta
+  // della lista, ma «non abbiamo più disponibilità». Una prova lo vieta.
+  function nessunPosto(d) {
+    risposte.push(di('bot_t_tutto_pieno', { data: diQualiGiorni(d) }));
+    esito.passaAUmano = true;
+    azzeraStato(db, telefono);
+    return esito;
+  }
+  // Per QUEL numero non c'è posto in nessun giorno. Prima di dire «pieno» si
+  // guarda se un gruppo più piccolo ci starebbe, dal più grande in giù: se sì
+  // lo si dice («abbiamo ancora alcuni posti… al massimo 2 persone») e si
+  // resta alla domanda delle persone, con tutto quello che era già stato
+  // detto. Il locale NON viene disturbato: il bot sta ancora prenotando.
+  // ⚠️ Solo se nel locale VUOTO quel gruppo ci starebbe. Dieci persone in una
+  // sala da sei coperti non hanno trovato «pochi posti»: sono un gruppo che
+  // il bot non può sedere, e va a una persona come prima. (Coi tavoli ci
+  // pensa già `personeMassimeBot`: oltre il tavolo più grande non si arriva qui.)
+  function senzaPostoPer(persone, giornoDetto, base, min) {
+    const entrerebbe = usaTavoli(db) || persone <= capienzaDi(db, cfg);
+    for (let n = persone - 1; entrerebbe && n >= Math.max(min, 1); n--) {
+      const suoi = giorniDisponibili(db, cfg, n, adesso, 2, perEsperienza(base));
+      if (!suoi.length) continue;
+      const { tentativi, cenni, persone: chieste, ...resto } = base;
+      salvaStato(db, telefono, 'persone', { ...resto, ...(giornoDetto ? { giornoDetto } : {}), pochiPosti: persone });
+      risposte.push(di('bot_t_pochi_posti', {
+        persone, posti: n === 1 ? '1 persona' : `${n} persone`,
+        data: suoi.length === 1 ? dataItaliana(suoi[0]) : 'i prossimi giorni',
+      }));
+      return esito;
+    }
+    return nessunPosto(base);
+  }
+
   // ⚠️ Non resta nessun giorno da proporre (24 novembre 2026). Succede a chi
   // dice «no» all'unico orario dell'unico giorno di un'esperienza da festa
   // («Cenone della Vigilia»): prima arrivava «Quale giorno desideri
@@ -9279,10 +9348,7 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
       if (risposte.length > prima && detto.trim()) risposte[prima] = `${detto}\n\n${risposte[prima]}`;
       return r;
     }
-    risposte.push(di('bot_t_completo', { data: 'i prossimi giorni' }));
-    esito.passaAUmano = true;
-    azzeraStato(db, telefono);
-    return esito;
+    return nessunPosto(d);
   }
 
   // Non vuole nessuno dei turni di quel giorno: si torna ai giorni.
@@ -9386,12 +9452,7 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
     // L'esperienza viaggia con la prenotazione: i suoi giorni, i suoi orari.
     const conE = nomeEsperienza(base);
     const giorni = giorniDisponibili(db, cfg, persone, adesso, 5, perEsperienza(base));
-    if (!giorni.length) {
-      risposte.push(di('bot_t_completo', { data: 'i prossimi giorni' }));
-      esito.passaAUmano = true;
-      azzeraStato(db, telefono);
-      return esito;
-    }
+    if (!giorni.length) return senzaPostoPer(persone, giornoDetto, base, min);
     // Il giorno l'ha già detto: non si richiede. Se non è fra quelli con
     // posto, `scegliGiorno` dice perché (pieno, chiuso, o un giorno in cui
     // l'esperienza scelta non c'è) e propone le alternative — meglio di
