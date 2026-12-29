@@ -4388,7 +4388,7 @@ function ridaiLaParola(...valori) {
 async function annunciaLaPersona(chatId, telefono, ore) {
   if (!botDisponibile()) return false;
   const cfg = bot.config(db);
-  const testo = bot.riempi(cfg.bot_t_ingresso_locale || '', { locale: cfg.bot_locale || 'noi' });
+  const testo = bot.nellaLinguaDi(db, chatId, cfg, (c) => bot.riempi(c.bot_t_ingresso_locale || '', { locale: c.bot_locale || 'noi' }));
   if (!testo.trim()) return false;
   // Già detto in questa presa in carico — da qui, o col codice R: un cliente
   // che se lo sente dire due volte pensa che ci siano due persone.
@@ -4416,8 +4416,8 @@ async function salutaIlRitorno(chiave) {
   const chiavi = chiaviStessaConversazione(chiave);
   for (const k of chiavi) bot.scordaPersona(db, k);
   const cfg = bot.config(db);
-  const testo = bot.riempi(cfg.bot_t_uscita_locale || '',
-    { locale: cfg.bot_locale || 'noi', assistente: cfg.bot_assistente || '' });
+  const testo = bot.nellaLinguaDi(db, chiave, cfg, (c) => bot.riempi(c.bot_t_uscita_locale || '',
+    { locale: c.bot_locale || 'noi', assistente: c.bot_assistente || '' }));
   if (!testo.trim()) return false;
   if (!bot.eOrarioAvvisi(cfg, new Date())) return false;
   const cifre = String(chiave).replace(/@.*$/, '').replace(/\D/g, '');
@@ -4936,7 +4936,8 @@ async function passaAUnaPersona(chatId, telefono, nomeChat, testo, opzioni = {})
   // in giro da una macchina.
   if (!opzioni.silenzioso) {
     try {
-      await rispondiConRitmo(chatId, cfg[aperto ? 'bot_t_nonho_aperto' : 'bot_t_nonho_chiuso']);
+      // Nella lingua della chat: a chi scrive in inglese, in inglese (vedi «L'inglese» nel motore).
+      await rispondiConRitmo(chatId, bot.nellaLinguaDi(db, chatId, cfg, (c) => c[aperto ? 'bot_t_nonho_aperto' : 'bot_t_nonho_chiuso']));
     } catch (e) { console.error('Bot: non riesco a rispondere al cliente:', e.message); }
   }
 
@@ -5181,7 +5182,7 @@ async function messaggioDelPersonale(persona, testo, msg) {
     // ogni riga fa sembrare che dall'altra parte non ci sia nessuno.
     const giaSua = rich.presa_da === (persona.chat_id || persona.telefono);
     const presentazione = giaSua
-      ? '' : bot.riempi(cfg.bot_t_prefisso_umano, { nome: persona.nome, locale: cfg.bot_locale });
+      ? '' : bot.nellaLinguaDi(db, rich.chat_id || rich.telefono, cfg, (c) => bot.riempi(c.bot_t_prefisso_umano, { nome: persona.nome, locale: c.bot_locale }));
     // ⚠️ DUE messaggi, non uno solo con la presentazione incollata sopra.
     // Attaccata con un «a capo» sembrava che l'operatore avesse scritto tutto
     // insieme — «Sei in contatto con Daniele del team VERO Omakase. / ciao» in
@@ -5263,10 +5264,10 @@ async function messaggioDelPersonale(persona, testo, msg) {
     if (rich.risposta_da && bot.eOrarioAvvisi(cfgLibera, new Date())
         && !bot.haDettoBasta(db, dovePuntare, rich.telefono)) {
       try {
-        await rispondiConRitmo(dovePuntare, bot.riempi(cfgLibera.bot_t_umano_finito, {
-          nome: rich.risposta_da, locale: cfgLibera.bot_locale || 'noi',
-          assistente: cfgLibera.bot_assistente || '',
-        }));
+        await rispondiConRitmo(dovePuntare, bot.nellaLinguaDi(db, dovePuntare, cfgLibera, (c) => bot.riempi(c.bot_t_umano_finito, {
+          nome: rich.risposta_da, locale: c.bot_locale || 'noi',
+          assistente: c.bot_assistente || '',
+        })));
       } catch (e) { console.error('Bot: saluto di chiusura non riuscito:', e.message); }
     }
     // ⚠️ Se non c'era nessun silenzio da togliere va DETTO. Il ✅ secco faceva
@@ -5420,7 +5421,7 @@ async function messaggioDelPersonale(persona, testo, msg) {
       const p = esito.avvisa;
       const cfg = bot.config(db);
       try {
-        await inviaConRitmo(p.telefono, bot.riempi(cfg.bot_t_manuale, valoriPerIlCliente(cfg, p)));
+        await inviaConRitmo(p.telefono, bot.nellaLinguaDi(db, p, cfg, (cfg) => bot.riempi(cfg.bot_t_manuale, valoriPerIlCliente(cfg, p))));
         await inviaConRitmo(persona.chat_id || persona.telefono, `✅ Conferma mandata a +${p.telefono}.`);
       } catch (e) {
         // Il motivo vero serve a chi è in sala: «non è su WhatsApp» si risolve
@@ -5447,7 +5448,7 @@ async function messaggioDelPersonale(persona, testo, msg) {
       } else {
         const cfg = bot.config(db);
         try {
-          await inviaConRitmo(destinatario, bot.riempi(cfg.bot_t_annullata_locale, valoriPerIlCliente(cfg, p)));
+          await inviaConRitmo(destinatario, bot.nellaLinguaDi(db, p, cfg, (cfg) => bot.riempi(cfg.bot_t_annullata_locale, valoriPerIlCliente(cfg, p))));
           await inviaConRitmo(persona.chat_id || persona.telefono, 'Il cliente è stato avvisato.');
         } catch (e) {
           annota('errore', `avviso di annullamento non partito: ${e.message}`);
@@ -6032,7 +6033,9 @@ async function togliDalleNovita(chatId, telefono, nomeChat) {
   annota('novità', `${nomeChat || (telefono ? '+' + telefono : chatId)} ha scritto NO NEWSLETTER: ${trovati.length ? `tolto dalle novità (${trovati.length} in rubrica)` : 'in rubrica non c\'è, richiesta da guardare'}`);
   // Se il bot aspettava la risposta alla domanda sulle novità, la risposta è questa.
   if (botDisponibile()) { try { if (bot.statoDi(db, chatId, new Date()).passo === 'consenso') bot.azzeraStato(db, chatId); } catch {} }
-  const cfg = botDisponibile() ? bot.config(db) : {};
+  const cfgDiTutti = botDisponibile() ? bot.config(db) : {};
+  // Nella lingua della chat (vedi «L'inglese» nel motore).
+  const cfg = typeof bot.nellaLinguaDi === 'function' ? bot.nellaLinguaDi(db, chatId, cfgDiTutti, (c) => c) : cfgDiTutti;
   const frase = String(cfg.bot_t_newsletter_no || '').trim() || 'Fatto ✅ Non riceverai più le nostre novità.';
   try { await rispondiConRitmo(chatId, frase); } catch (e) { annota('errore', `NO NEWSLETTER segnato, ma la risposta non è partita: ${e.message}`); }
 }
@@ -6335,11 +6338,12 @@ async function mandaPromemoria(adesso = new Date()) {
   let perEmail = 0;
   let emailFallite = 0;
   for (const r of scelte) {
-    const testo = bot.riempi(cfg.bot_t_promemoria, {
+    // Nella lingua della chat: a chi ha prenotato in inglese, in inglese.
+    const testo = bot.nellaLinguaDi(db, r, cfg, (c) => bot.riempi(c.bot_t_promemoria, {
       nome: r.nome || '', cognome: r.cognome || '',
-      locale: cfg.bot_locale || 'noi', assistente: cfg.bot_assistente || '',
+      locale: c.bot_locale || 'noi', assistente: c.bot_assistente || '',
       data: bot.dataItaliana(r.data), ora: r.ora, persone: r.persone,
-    });
+    }));
     // ⚠️ WhatsApp: si guarda anche `telefono_contatto`. Il filtro più su
     // teneva buona una prenotazione che aveva SOLO quello, e poi qui si
     // spediva a `chat_id || telefono` — cioè a una stringa vuota. Il
@@ -6479,10 +6483,13 @@ async function richiamaLasciateAMeta(adesso = new Date()) {
   const perche = motivoPerCuiNonSiManda();
   if (perche) { lavoriFermi(perche); return 0; }
   lavoriRipartiti();
-  const cfg = bot.config(db);
+  const cfgDiTutti = bot.config(db);
   let mandati = 0;
   let falliti = 0;
-  for (const r of bot.daRichiamare(db, cfg, adesso)) {
+  for (const r of bot.daRichiamare(db, cfgDiTutti, adesso)) {
+    // A chi scrive in inglese, in inglese: la frase la porta il motore
+    // (`r.frase`, insieme a `r.cosa` già nella sua lingua).
+    const cfg = r.frase ? { ...cfgDiTutti, bot_t_richiamo: r.frase } : cfgDiTutti;
     const testo = bot.riempi(cfg.bot_t_richiamo, {
       cosa: r.cosa, locale: cfg.bot_locale || 'noi', assistente: cfg.bot_assistente || '',
     });
@@ -6508,7 +6515,7 @@ async function richiamaLasciateAMeta(adesso = new Date()) {
   // Richiamato e ancora zitto: si lascia andare. Non è un'amnesia a sorpresa —
   // a quella persona il bot ha già chiesto «sei ancora lì?».
   let lasciate = 0;
-  for (const r of bot.daLasciareAndare(db, cfg, adesso)) {
+  for (const r of bot.daLasciareAndare(db, cfgDiTutti, adesso)) {
     bot.lasciaAndare(db, r.telefono, adesso);
     lasciate++;
   }
@@ -6785,11 +6792,11 @@ async function chiudiPagamentiScaduti(adesso = new Date()) {
   annota('pagamento', `${scadute.length} ${scadute.length === 1 ? 'prenotazione scaduta' : 'prenotazioni scadute'}: posti liberati`);
   for (const p of scadute) {
     try {
-      await inviaAlCliente(p, bot.riempi(cfg.bot_t_pagamento_scaduto, {
+      await inviaAlCliente(p, bot.nellaLinguaDi(db, p, cfg, (c) => bot.riempi(c.bot_t_pagamento_scaduto, {
         nome: p.nome || '', cognome: p.cognome || '',
         data: bot.dataItaliana(p.data), ora: p.ora, persone: p.persone,
-        locale: cfg.bot_locale || 'noi',
-      }));
+        locale: c.bot_locale || 'noi',
+      })));
     } catch (e) {
       // Non è un guasto da fermare tutto: il posto è già libero, ed è quello
       // che conta per il locale. Ma va scritto, perché quella persona non sa
@@ -6827,7 +6834,7 @@ function testoDelCollegamento(cfg, p, link) {
     data: bot.dataItaliana(p.data), ora: p.ora, persone: p.persone,
     nome: p.nome || '', cognome: p.cognome || '',
     importo: bot.euro(p.importo_dovuto),
-    resto: resto > 0 ? `Il resto — ${bot.euro(resto)} — si salda al ristorante.\n` : '',
+    resto: resto > 0 ? bot.restoDetto(bot.euro(resto)) : '',
     scadenza: bot.oreEMinuti(p.pagamento_scade_at),
   }).split('{link}').join(link);
 }
@@ -6840,7 +6847,7 @@ function testoDelPagamentoViaEmail(cfg, p) {
     data: bot.dataItaliana(p.data), ora: p.ora, persone: p.persone,
     nome: p.nome || '', cognome: p.cognome || '', email: p.email || '',
     importo: bot.euro(p.importo_dovuto),
-    resto: resto > 0 ? `Il resto — ${bot.euro(resto)} — si salda al ristorante.\n` : '',
+    resto: resto > 0 ? bot.restoDetto(bot.euro(resto)) : '',
     scadenza: bot.oreEMinuti(p.pagamento_scade_at),
   });
 }
@@ -6863,13 +6870,13 @@ async function rimandaIlCollegamento(rispondi, id, base = db) {
   }
   if (r.id && r.id !== p.pagamento_id) base.prepare('UPDATE prenotazioni SET pagamento_id = ? WHERE id = ?').run(r.id, p.id);
   const resto = p.importo_totale - p.importo_dovuto;
-  await rispondi(p.stato === 'attesa_pagamento'
-    ? testoDelCollegamento(cfg, p, r.link)
-    : bot.riempi(cfg.bot_t_caparra, {
+  await rispondi(bot.nellaLinguaDi(base, p, cfg, (c) => (p.stato === 'attesa_pagamento'
+    ? testoDelCollegamento(c, p, r.link)
+    : bot.riempi(c.bot_t_caparra, {
       data: bot.dataItaliana(p.data), ora: p.ora, persone: p.persone,
       nome: p.nome || '', cognome: p.cognome || '', importo: bot.euro(p.importo_dovuto),
-      resto: resto > 0 ? `Il resto — ${bot.euro(resto)} — si salda al ristorante.\n` : '',
-    }).split('{link}').join(r.link));
+      resto: resto > 0 ? bot.restoDetto(bot.euro(resto)) : '',
+    }).split('{link}').join(r.link))));
   annota('pagamento', `collegamento rimandato in chat per la ${p.id}: il cliente ha scritto LINK`);
   return true;
 }
@@ -6923,7 +6930,7 @@ async function riprovaICollegamenti(adesso = new Date()) {
     const conIndirizzo = !!String(p.email || '').trim();
     const perEmail = conIndirizzo ? await mandaEmailPrenotazione(p, r.link) : null;
     try {
-      await inviaAlCliente(p, perEmail && perEmail.ok ? testoDelPagamentoViaEmail(cfg, p) : testoDelCollegamento(cfg, p, r.link));
+      await inviaAlCliente(p, bot.nellaLinguaDi(db, p, cfg, (cfg) => (perEmail && perEmail.ok ? testoDelPagamentoViaEmail(cfg, p) : testoDelCollegamento(cfg, p, r.link))));
       mandati++;
       annota('pagamento', `collegamento per pagare mandato in ritardo per la ${p.id}`);
     } catch (e) {
@@ -6967,13 +6974,13 @@ async function avvisaLaListaDAttesa(adesso = new Date()) {
   const riproposti = new Set(proposte.map((x) => x.telefono));
   for (const r of scaduti) {
     if (riproposti.has(r.telefono)) continue;
-    const quando = r.ora ? `delle ${r.ora} ${bot.dataItaliana(r.data)}` : bot.dataItaliana(r.data);
     try {
-      await rispondiConRitmo(r.telefono, bot.riempi(cfg.bot_t_attesa_scaduta, {
-        locale: cfg.bot_locale || 'noi', assistente: cfg.bot_assistente || '',
+      await rispondiConRitmo(r.telefono, bot.nellaLinguaDi(db, r.telefono, cfg, (c) => bot.riempi(c.bot_t_attesa_scaduta, {
+        locale: c.bot_locale || 'noi', assistente: c.bot_assistente || '',
         nome: r.nome || '', cognome: r.cognome || '',
-        quando, data: bot.dataItaliana(r.data), ora: r.ora || '', persone: r.persone,
-      }));
+        quando: r.ora ? bot.dico(`delle ${r.ora} ${bot.dataItaliana(r.data)}`, `for ${bot.dataItaliana(r.data)} at ${r.ora}`) : bot.dico(bot.dataItaliana(r.data), `for ${bot.dataItaliana(r.data)}`),
+        data: bot.dataItaliana(r.data), ora: r.ora || '', persone: r.persone,
+      })));
       annota('lista d\'attesa', `tempo scaduto per ${bot.nomeInSala(r)}: torna in coda`);
     } catch (e) {
       // Il messaggio è una cortesia: se non parte, la persona resta comunque
@@ -6984,12 +6991,14 @@ async function avvisaLaListaDAttesa(adesso = new Date()) {
 
   let mandate = 0;
   for (const r of proposte) {
+    // In italiano, per il registro del locale; al cliente va nella sua lingua.
     const quando = `per ${bot.dataItaliana(r.data)} alle ${r.ora}`;
-    const testo = bot.riempi(cfg.bot_t_attesa_libero, {
-      locale: cfg.bot_locale || 'noi', assistente: cfg.bot_assistente || '',
+    const testo = bot.nellaLinguaDi(db, r.telefono, cfg, (c) => bot.riempi(c.bot_t_attesa_libero, {
+      locale: c.bot_locale || 'noi', assistente: c.bot_assistente || '',
       nome: r.nome || '', cognome: r.cognome || '',
-      quando, data: bot.dataItaliana(r.data), ora: r.ora, persone: r.persone, minuti: r.minuti,
-    });
+      quando: bot.dico(quando, `for ${bot.dataItaliana(r.data)} at ${r.ora}`),
+      data: bot.dataItaliana(r.data), ora: r.ora, persone: r.persone, minuti: r.minuti,
+    }));
     try {
       await rispondiConRitmo(r.telefono, testo);
       mandate++;
@@ -7339,9 +7348,9 @@ async function mandaIlPagamento(chatId, esito) {
       // essere ancora in sospeso per una caparra che poteva non versare. Un
       // guasto nostro non deve peggiorare la sua prenotazione.
       await rispondiConRitmo(chatId, esito.daPagare.ripiego
-        || bot.riempi(cfg.bot_t_pagamento_lento, {
+        || bot.nellaLinguaDi(db, chatId, cfg, (c) => bot.riempi(c.bot_t_pagamento_lento, {
           nome: p.nome || '', data: bot.dataItaliana(p.data), ora: p.ora, persone: p.persone,
-        }));
+        })));
     } catch {}
     return;
   }
@@ -7381,7 +7390,7 @@ function testoDelPagamento(cfg, p, eraGiaConfermata) {
     data: bot.dataItaliana(p.data), ora: p.ora, persone: p.persone,
     importo: bot.euro(p.importo_dovuto), locale: cfg.bot_locale || 'noi',
     resto: p.importo_totale > p.importo_dovuto
-      ? `Il resto — ${bot.euro(p.importo_totale - p.importo_dovuto)} — si salda al ristorante.\n` : '',
+      ? bot.restoDetto(bot.euro(p.importo_totale - p.importo_dovuto)) : '',
   };
   return bot.riempi(eraGiaConfermata ? cfg.bot_t_caparra_ricevuta : cfg.bot_t_pagata, valori);
 }
@@ -7460,7 +7469,7 @@ async function guardaChiHaPagato() {
       // Adesso il tavolo è suo: è il momento in cui entra in rubrica.
       try { inRubricaDaSola(q); } catch (e) { console.error('Rubrica automatica:', e && e.message); }
       try {
-        await inviaAlCliente(q, testoDelPagamento(cfg, q, esito.eraGiaConfermata));
+        await inviaAlCliente(q, bot.nellaLinguaDi(db, q, cfg, (c) => testoDelPagamento(c, q, esito.eraGiaConfermata)));
       } catch (e) {
         annota('errore', `pagata la ${q.id} ma il messaggio al cliente non è partito: ${e.message}`);
       }
@@ -7579,11 +7588,11 @@ async function mandaRecensioni(adesso = new Date()) {
   const segna = db.prepare("UPDATE prenotazioni SET recensione_at = datetime('now','localtime') WHERE id = ?");
   let mandate = 0;
   for (const r of scelte) {
-    const testo = bot.riempi(cfg.bot_t_recensione, {
+    const testo = bot.nellaLinguaDi(db, r, cfg, (c) => bot.riempi(c.bot_t_recensione, {
       nome: r.nome || '', cognome: r.cognome || '',
-      locale: cfg.bot_locale || 'noi',
-      link: String(cfg.bot_recensione_link || '').trim(),
-    });
+      locale: c.bot_locale || 'noi',
+      link: String(c.bot_recensione_link || '').trim(),
+    }));
     try {
       // Passa dalla stessa coda col ritmo degli altri invii: venti messaggi
       // identici sparati di fila sono l'impronta classica dello spam, e il
@@ -8427,12 +8436,12 @@ const rottaTogliAttesa = async (req, res) => {
   const cfg = bot.config(db);
   if (r.telefono && botAcceso() && state.status === 'connesso') {
     try {
-      await rispondiConRitmo(r.telefono, bot.riempi(cfg.bot_t_attesa_rimossa, {
-        locale: cfg.bot_locale || 'noi', assistente: cfg.bot_assistente || '',
+      await rispondiConRitmo(r.telefono, bot.nellaLinguaDi(db, r.telefono, cfg, (c) => bot.riempi(c.bot_t_attesa_rimossa, {
+        locale: c.bot_locale || 'noi', assistente: c.bot_assistente || '',
         nome: r.nome || '', cognome: r.cognome || '',
-        quando: r.ora ? `delle ${r.ora} ${bot.dataItaliana(r.data)}` : `per ${bot.dataItaliana(r.data)}`,
+        quando: r.ora ? bot.dico(`delle ${r.ora} ${bot.dataItaliana(r.data)}`, `for ${bot.dataItaliana(r.data)} at ${r.ora}`) : bot.dico(`per ${bot.dataItaliana(r.data)}`, `for ${bot.dataItaliana(r.data)}`),
         data: bot.dataItaliana(r.data), ora: r.ora || '', persone: r.persone,
-      }));
+      })));
     } catch (e) {
       // ⚠️ Se il messaggio non parte, la rimozione resta comunque fatta: la
       // sala ha premuto, e un ✅ che non ha tolto niente sarebbe la bugia
@@ -8477,7 +8486,9 @@ app.get('/api/bot/impostazioni', (req, res) => {
              // Come le ha scritte il titolare: la scheda le mostra e le risalva
              // così, anche i giorni che oggi sono chiusi (vedi `esperienzeDi`).
              esperienze: bot.esperienzeScritte(cfg), locali: bot.localiDi(cfg),
-             festivita: bot.festivitaDi(cfg) });
+             festivita: bot.festivitaDi(cfg),
+             // Le frasi in inglese in uso: di fabbrica, o riscritte dal locale.
+             inglese: bot.frasiInglesi(db, cfg) });
 });
 
 // Gli indirizzi a cui questo computer risponde davvero. Serve perché la riga
@@ -8802,6 +8813,13 @@ app.post('/api/bot/impostazioni', (req, res) => {
   }
 
   for (const [k, v] of Object.entries(valori)) {
+    // Le frasi in inglese (vedi «L'inglese» nel motore): la chiave di una
+    // frase che ha una versione inglese, più «_en». Nient'altro passa di qui.
+    if (/^bot_t_[a-z0-9_]+_en$/.test(k) && typeof v === 'string'
+        && Object.prototype.hasOwnProperty.call(bot.FRASI_INGLESI || {}, k.slice(0, -3))) {
+      bot.scrivi(db, k, v.slice(0, 2000));
+      continue;
+    }
     if (!Object.prototype.hasOwnProperty.call(bot.PREDEFINITI, k)) continue; // solo chiavi conosciute
     bot.scrivi(db, k, v);
   }
@@ -9944,9 +9962,11 @@ const rottaModificaPrenotazione = async (req, res) => {
       // detto, perché chi ha spostato un tavolo crede di aver avvisato.
       avvisoFallito = 'di questa prenotazione non abbiamo un numero';
     } else {
-      const frase = annullataAdesso ? cfg.bot_t_annullata_locale : cfg.bot_t_modificata;
       try {
-        await inviaAlCliente(dopo, bot.riempi(frase, valoriPerIlCliente(cfg, dopo)));
+        await inviaAlCliente(dopo, bot.nellaLinguaDi(db, dopo, cfg, (cfg) => {
+          const frase = annullataAdesso ? cfg.bot_t_annullata_locale : cfg.bot_t_modificata;
+          return bot.riempi(frase, valoriPerIlCliente(cfg, dopo));
+        }));
         avvisato = true;
         annota(annullataAdesso ? 'annullata admin' : 'modificata',
           `avvisato il cliente: ${dopo.data} ${dopo.ora}, ${dopo.persone} pers.`);
@@ -10104,7 +10124,7 @@ app.post('/api/bot/prenotazioni/:id/pagata', async (req, res) => {
     // Il cliente deve sapere che adesso il tavolo è suo davvero: fin qui gli
     // avevamo scritto a lettere chiare che NON era prenotato.
     try {
-      await inviaAlCliente(p, testoDelPagamento(cfg, p, esito.eraGiaConfermata));
+      await inviaAlCliente(p, bot.nellaLinguaDi(db, p, cfg, (c) => testoDelPagamento(c, p, esito.eraGiaConfermata)));
     } catch (e) {
       // La prenotazione È confermata: questo lo sa già il locale, che ha
       // premuto il pulsante. Se il messaggio non parte si dice, ma non si
@@ -10211,7 +10231,7 @@ const rottaNuovaPrenotazione = async (req, res) => {
   let avvisoFallito = '';
   if (b.avvisa && telefono) {
     try {
-      await inviaConRitmo(telefono, bot.riempi(cfg.bot_t_manuale, valoriPerIlCliente(cfg, p)));
+      await inviaConRitmo(telefono, bot.nellaLinguaDi(db, p, cfg, (cfg) => bot.riempi(cfg.bot_t_manuale, valoriPerIlCliente(cfg, p))));
       avvisato = true;
     } catch (e) {
       avvisoFallito = e.message;

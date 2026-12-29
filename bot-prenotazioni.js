@@ -240,6 +240,10 @@ function preparaDatabase(db) {
   // passo e i dati, per ricordarla al cliente quando riscrive. In una colonna
   // sua, e non dentro `dati`, perché quelli si copiano di passo in passo.
   try { db.exec('ALTER TABLE bot_conversazioni ADD COLUMN lasciata TEXT'); } catch {}
+  // La lingua della chat: 'en' per chi scrive in inglese, vuota per tutti gli
+  // altri. Sta sulla riga e non nei dati, così sopravvive a «ricomincia» e
+  // alla fine di una prenotazione: chi torna dopo un'ora parla ancora inglese.
+  try { db.exec('ALTER TABLE bot_conversazioni ADD COLUMN lingua TEXT'); } catch {}
   // Quando al cliente è stato detto che gli risponde una PERSONA. Serve a dirlo
   // una volta sola per presa in carico: chi risponde dal telefono del locale
   // scrive dieci righe, e l'annuncio va davanti alla prima, non a tutte.
@@ -960,6 +964,10 @@ const PREDEFINITI = {
   // sola per conversazione, e solo dentro gli orari degli avvisi.
   bot_richiamo_attivo: 'true',
   bot_richiamo_minuti: '15',
+  // A chi scrive in inglese il bot risponde in inglese (vedi «L'inglese»).
+  // Acceso di fabbrica; si spegne da «Frasi e domande», e allora il bot parla
+  // italiano con tutti, com'era prima.
+  bot_inglese: 'true',
 
   // Promemoria
   bot_promemoria_attivo: 'true',
@@ -1420,6 +1428,10 @@ function scrivi(db, chiave, valore) {
 function config(db) {
   const c = {};
   for (const k of Object.keys(PREDEFINITI)) c[k] = leggi(db, k);
+  // Una chat in inglese (vedi «L'inglese», qui sotto): le frasi inglesi al
+  // posto di quelle italiane. Tutto il resto — orari, tavoli, regole — è lo
+  // stesso.
+  if (linguaInCorso === 'en') Object.assign(c, frasiInglesi(db, c));
   return c;
 }
 
@@ -1428,6 +1440,498 @@ const num = (v, sePerso) => {
   return Number.isFinite(n) ? n : sePerso;
 };
 const boolDi = (v) => String(v) === 'true' || v === true;
+
+// ---------------------------------------------------------------------------
+//  L'inglese
+// ---------------------------------------------------------------------------
+//  Dal titolare (29 dicembre 2026): «se un cliente scrive in inglese, il bot
+//  gli risponde in automatico in inglese?». Non lo faceva: a «Hello, I would
+//  like to book a table for 2 tomorrow at 8pm» rispondeva in italiano «Quale
+//  giorno preferisci?», non capiva né «tomorrow» né «8pm», e al secondo «non
+//  ho capito» girava la chat a una persona.
+//
+//  La scelta (sua): SOLO inglese, e SENZA un servizio di intelligenza
+//  artificiale — niente abbonamenti, e i messaggi dei clienti non escono dal
+//  computer del locale. Quindi tre pezzi, tutti qui:
+//
+//   1. RICONOSCERE la lingua (`linguaDelMessaggio`), dalle parole, e
+//      ricordarla sulla riga della chat (`bot_conversazioni.lingua`): chi ha
+//      cominciato in inglese resta in inglese anche quando scrive solo «2».
+//   2. CAPIRE: il messaggio inglese viene riscritto in italiano
+//      (`daInglese`) PRIMA di arrivare al motore, che resta uno solo. «for
+//      two tomorrow at 8pm» diventa «per 2 domani alle 20:00». Non si
+//      traduce il significato: si traducono le PAROLE che il motore già
+//      riconosce in italiano, come dice il capitolo qui sotto.
+//   3. RISPONDERE: mentre si elabora una chat in inglese (`conLingua`),
+//      `config` consegna le frasi inglesi al posto di quelle italiane
+//      (`FRASI_INGLESI`, o quelle riscritte dal locale: chiave + «_en»), e i
+//      pezzi che il motore compone da sé — date, turni, «pranzo», «cena» —
+//      escono in inglese (`dico`).
+//
+//  ⚠️ `linguaInCorso` è una variabile del modulo, non un parametro: le frasi
+//  si leggono in più di cento punti, e passare la lingua a tutti voleva dire
+//  toccarli tutti. Funziona perché il motore è SINCRONO: `conLingua` la mette,
+//  esegue, e la toglie nel `finally` prima di restituire. Chi compone un
+//  messaggio fuori da `conLingua` parla italiano, come sempre.
+//
+//  ⚠️ Nei passi a testo LIBERO (nome, telefono, email, note) non si traduce e
+//  non si cambia lingua: «May» è un cognome, non maggio.
+let linguaInCorso = 'it';
+function conLingua(lingua, fn) {
+  const prima = linguaInCorso;
+  linguaInCorso = lingua === 'en' ? 'en' : 'it';
+  try { return fn(); } finally { linguaInCorso = prima; }
+}
+// «pranzo» o «lunch», secondo la lingua della chat che si sta elaborando.
+const dico = (italiano, inglese) => (linguaInCorso === 'en' ? inglese : italiano);
+
+const GIORNI_INGLESI = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const MESI_INGLESI = ['January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December'];
+
+const PASSI_A_ELENCO = new Set(['esperienza', 'locale', 'scelta']);
+const PASSI_A_TESTO_LIBERO = new Set(['nome', 'nome_nuovo', 'nome_altro', 'telefono', 'telefono_altro', 'email', 'note']);
+
+// ── 1. Riconoscere ──
+// ⚠️ Fuori dall'elenco, di proposito, le parole inglesi che un italiano scrive
+// tutti i giorni: «ok», «no», «menu», «stop», «link», «email», «weekend»,
+// «lunch» e «business» (il «business lunch» è nella carta di mezzo paese),
+// «brunch», «may» (è anche un cognome).
+// Due elenchi. Le FORTI sono parole che un italiano non scrive a un
+// ristorante («tomorrow», «table», «please»): ne basta una. Le DEBOLI sono
+// parolette che stanno anche nei nomi dei menu e dei locali («the», «and»,
+// «new») o che da sole dicono poco («two», «first»): contano solo insieme a
+// una forte, oppure in due e senza una parola italiana accanto.
+const INGLESI_FORTI = new RegExp('\\b(' + [
+  'hello', 'hi', 'hey', 'good (?:morning|afternoon|evening)', 'please', 'thanks', 'thank you', 'cheers',
+  'table', 'book', 'booking', 'booked', 'reservation', 'reserve', 'people', 'persons', 'guests',
+  'tomorrow', 'tonight', 'today', 'this evening', 'dinner', 'would like', "i'?d like", 'i want', 'we are', "we'?re", 'we will',
+  'can i', 'could i', 'may i', 'do you', 'are you', 'is there', 'is it', 'available', 'availability',
+  'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday',
+  'january', 'february', 'march', 'april', 'june', 'july', 'august', 'september', 'october', 'november', 'december',
+  'yes', 'yeah', 'yep', 'cancel', 'change', 'reschedule', 'opening hours', "o'?clock", 'noon',
+  'my name', 'speak', 'english', 'operator', 'restart',
+].join('|') + ')\\b|\\b\\d{1,2}(?:[:.]\\d{2})?\\s*[ap]\\.?m\\b', 'gi');
+const INGLESI_DEBOLI = new RegExp('\\b(' + [
+  'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve',
+  'how', 'what', 'when', 'where', 'which', 'the', 'and', 'for', 'at', 'with', 'us', 'none', 'nothing',
+  'late', 'sorry', 'first', 'second', 'third', 'new', 'back', 'hours', 'another', 'day', 'time',
+].join('|') + ')\\b', 'gi');
+const PAROLE_ITALIANE = new RegExp('\\b(' + [
+  'ciao', 'buongiorno', 'buonasera', 'salve', 'grazie', 'vorrei', 'volevo', 'prenotare', 'prenotazione', 'prenota', 'tavolo',
+  'persone', 'persona', 'domani', 'dopodomani', 'stasera', 'oggi', 'per favore', 'si', 'siamo', 'sono', 'cena', 'pranzo', 'sera',
+  'lunedi', 'martedi', 'mercoledi', 'giovedi', 'venerdi', 'sabato', 'domenica',
+  'gennaio', 'febbraio', 'marzo', 'aprile', 'maggio', 'giugno', 'luglio', 'agosto', 'settembre', 'ottobre', 'novembre', 'dicembre',
+  'quando', 'avete', 'posto', 'annulla', 'annullare', 'cancella', 'cancellare', 'sposta', 'spostare', 'disdire', 'orari', 'alle', 'ore',
+  'nessuna', 'niente', 'va bene', 'certo', 'perfetto', 'operatore', 'ricomincia', 'cambia', 'nuova', 'degustazione',
+  'uno', 'due', 'tre', 'quattro', 'cinque', 'sei', 'sette', 'otto', 'nove', 'dieci', 'per', 'con', 'il', 'la', 'un', 'una', 'che', 'non', 'mi', 'ci',
+  'primo', 'secondo', 'terzo', 'ritardo', 'scusa', 'scusate', 'potete', 'posso', 'possiamo', 'indietro',
+].join('|') + ')\\b', 'gi');
+// 'en', 'it', oppure null: da queste parole non si capisce (un numero, un
+// nome, «ok»), e la chat resta nella lingua in cui era.
+function linguaDelMessaggio(testo) {
+  const t = String(testo || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const diverse = (re) => new Set((t.match(re) || []).map((x) => x.replace(/\s+/g, ' '))).size;
+  const forti = diverse(INGLESI_FORTI);
+  const deboli = diverse(INGLESI_DEBOLI);
+  const italiane = diverse(PAROLE_ITALIANE);
+  if (forti && forti + deboli > italiane) return 'en';
+  if (!forti && deboli >= 2 && !italiane) return 'en';
+  if (italiane > forti + deboli) return 'it';
+  return null;
+}
+function ingleseAcceso(db) {
+  try { return String(leggi(db, 'bot_inglese')) === 'true'; } catch { return false; }
+}
+// La lingua RICORDATA di una chat, senza un messaggio da leggere: serve a
+// quello che parte dal server (promemoria, avvisi, pagamenti). Non deve MAI
+// far saltare chi la chiama: nel dubbio, italiano.
+function linguaRicordata(db, chi) {
+  try {
+    if (!ingleseAcceso(db)) return 'it';
+    // ⚠️ Di una prenotazione si passa la RIGA, non il numero: la conversazione
+    // sta sotto l'indirizzo della chat (`chat_id`), che con gli «@lid» col
+    // numero non ha niente a che fare. Il numero resta come ripiego.
+    const chiavi = (chi && typeof chi === 'object') ? [chi.chat_id, chi.telefono] : [chi];
+    const cerca = db.prepare('SELECT lingua FROM bot_conversazioni WHERE telefono = ?');
+    for (const k of chiavi) {
+      const chiave = String(k || '');
+      if (!chiave) continue;
+      let r = cerca.get(chiave);
+      // Le prenotazioni fatte a mano portano il numero nudo, la chat no.
+      if (!r && /^\d{6,}$/.test(chiave)) r = cerca.get(`${chiave}@c.us`);
+      if (r) return r.lingua === 'en' ? 'en' : 'it';
+    }
+    return 'it';
+  } catch { return 'it'; }
+}
+// Esegue `fa` nella lingua di quella chat, passandole le impostazioni con le
+// frasi di quella lingua. Per chi scrive in italiano è `fa(cfg)` e basta.
+// ⚠️ `fa` dev'essere SINCRONA: la lingua vale finché `fa` non restituisce, e
+// dopo un `await` sarebbe già tornata quella di prima.
+function nellaLinguaDi(db, telefono, cfg, fa) {
+  if (linguaRicordata(db, telefono) !== 'en') return fa(cfg);
+  return conLingua('en', () => fa({ ...cfg, ...frasiInglesi(db, cfg) }));
+}
+// «Il resto si salda al ristorante», nella lingua in corso.
+const restoDetto = (quanto) => dico(`Il resto — ${quanto} — si salda al ristorante.\n`, `The balance — ${quanto} — is paid at the restaurant.\n`);
+
+// La lingua della chat: quella ricordata, corretta da quello che ha appena
+// scritto, e ricordata a sua volta per i messaggi dopo.
+function linguaDellaChat(db, telefono, testo = null, passo = 'inizio') {
+  let lingua = linguaRicordata(db, telefono);
+  // Spento dal locale: anche la lingua RICORDATA non vale più.
+  if (!ingleseAcceso(db)) return 'it';
+  // ⚠️ Dove si sceglie da un elenco (un'esperienza, un locale) la lingua non
+  // si cambia: chi risponde «Sunday brunch» sta scrivendo il nome di un menu.
+  if (testo === null || PASSI_A_TESTO_LIBERO.has(passo) || PASSI_A_ELENCO.has(passo)) return lingua;
+  const scritta = linguaDelMessaggio(testo);
+  if (scritta && scritta !== lingua) {
+    lingua = scritta;
+    try { db.prepare('UPDATE bot_conversazioni SET lingua = ? WHERE telefono = ?').run(lingua === 'en' ? 'en' : null, telefono); } catch { /* resta in italiano */ }
+  }
+  return lingua;
+}
+
+// ── 2. Capire ──
+const NUMERI_INGLESI = { two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12 };
+const GIORNI_DA_INGLESE = {
+  monday: 'lunedì', tuesday: 'martedì', wednesday: 'mercoledì', thursday: 'giovedì', friday: 'venerdì', saturday: 'sabato', sunday: 'domenica',
+  mon: 'lunedì', tue: 'martedì', tues: 'martedì', wed: 'mercoledì', thu: 'giovedì', thur: 'giovedì', thurs: 'giovedì', fri: 'venerdì', sat: 'sabato', sun: 'domenica',
+};
+const MESI_DA_INGLESE = {
+  january: 'gennaio', february: 'febbraio', march: 'marzo', april: 'aprile', may: 'maggio', june: 'giugno',
+  july: 'luglio', august: 'agosto', september: 'settembre', october: 'ottobre', november: 'novembre', december: 'dicembre',
+  jan: 'gennaio', feb: 'febbraio', mar: 'marzo', apr: 'aprile', jun: 'giugno', jul: 'luglio', aug: 'agosto',
+  sep: 'settembre', sept: 'settembre', oct: 'ottobre', nov: 'novembre', dec: 'dicembre',
+};
+// Il messaggio che è TUTTO una risposta o un comando: vale in ogni passo,
+// anche in quelli a testo libero («none» alle allergie, «restart» al nome).
+const INTERI_DA_INGLESE = [
+  [/^(yes|yeah|yep|yup|yes please|sure|of course|absolutely|correct|right|that'?s right|that is correct|confirm|confirmed|i confirm|perfect|great|sounds good|that'?s fine|fine|that works|works for me)$/, 'sì'],
+  [/^(no|nope|nah|no thanks|no thank you)$/, 'no'],
+  [/^(none|nothing|no allergies|no requests|nope none|no nothing|nothing thanks|none thanks)$/, 'nessuna'],
+  [/^(ok|okay|k|alright|all right)$/, 'ok'],
+  [/^(operator|human|agent|staff|a person|person|real person|speak to (a |some)?(person|human|one|body)|talk to (a |some)?(person|human|one|body))$/, 'OPERATORE'],
+  [/^(restart|start over|start again|reset)$/, 'RICOMINCIA'],
+  [/^(cancel|cancel it|cancel booking|cancel reservation)$/, 'CANCELLA'],
+  [/^(change|change it|modify|move|move it|reschedule)$/, 'CAMBIA'],
+  [/^(new|new booking|new reservation|another table|another booking|another one)$/, 'NUOVA'],
+  [/^(tasting|tasting menu)$/, 'DEGUSTAZIONE'],
+  [/^(book|book a table|booking)$/, 'PRENOTA'],
+  [/^(hours|opening hours|opening times)$/, 'ORARI'],
+  [/^(back|go back)$/, 'torna indietro'],
+  [/^(thanks|thank you|thanks a lot|thank you very much|many thanks|cheers|thx|ty)$/, 'grazie'],
+  [/^(hello|hi|hey|hi there|hello there)$/, 'ciao'],
+  [/^(good morning|good afternoon)$/, 'buongiorno'],
+  [/^(good evening)$/, 'buonasera'],
+  [/^(lunch|for lunch|at lunch)$/, 'pranzo'],
+  [/^(dinner|for dinner|at dinner)$/, 'cena'],
+  [/^(one|just one|just me|only me)$/, '1'],
+];
+// ⚠️ «Book», «Fine», «Person» sono anche cognomi: nei passi a testo libero
+// (il nome, le note) valgono solo queste poche risposte secche, che un nome
+// non possono essere.
+const INTERI_A_TESTO_LIBERO = [
+  [/^(yes|yeah|yep|yes please)$/, 'sì'],
+  [/^(no|nope|no thanks|no thank you)$/, 'no'],
+  [/^(none|nothing|no allergies|no requests|nothing thanks|none thanks)$/, 'nessuna'],
+  [/^(ok|okay)$/, 'ok'],
+  [/^(operator)$/, 'OPERATORE'],
+  [/^(restart|start over|start again)$/, 'RICOMINCIA'],
+  [/^(cancel|cancel it)$/, 'CANCELLA'],
+  [/^(back|go back)$/, 'torna indietro'],
+];
+const inDue = (n) => String(n).padStart(2, '0');
+function daInglese(testo, passo = 'inizio') {
+  const pulito = String(testo || '').toLowerCase().replace(/[’`]/g, "'").replace(/[!?.,;]+$/g, '').replace(/\s+/g, ' ').trim();
+  const libero = PASSI_A_TESTO_LIBERO.has(passo);
+  for (const [re, italiano] of (libero ? INTERI_A_TESTO_LIBERO : INTERI_DA_INGLESE)) if (re.test(pulito)) return italiano;
+  if (libero) return testo;
+  let t = ` ${String(testo || '').toLowerCase().replace(/[’`]/g, "'").replace(/\s+/g, ' ')} `;
+  const cambia = (re, con) => { t = t.replace(re, con); };
+
+  // Chi vuole una persona: tutto il resto della frase non serve.
+  if (/\b(operator|speak (to|with)|talk (to|with)|real person|a human|someone from|call me)\b/.test(t)) return 'OPERATORE';
+
+  // Chi avvisa che tarda: «we'll be 15 minutes late». Prima di tutto il
+  // resto, perché quel 15 non sono né persone né un orario.
+  if (/\b(late|delayed|delay)\b/.test(t) && !/\b(too late|later|is it late|late (lunch|dinner|table|booking|reservation|seating))\b/.test(t)) {
+    const minuti = t.match(/\b(\d{1,3}) ?(?:min|mins|minutes|minute)\b/);
+    return minuti ? `siamo in ritardo di ${minuti[1]} minuti` : 'siamo in ritardo';
+  }
+
+  // I numeri a parole, PRIMA degli orari: «around nine» è un'ora.
+  for (const [parola, n] of Object.entries(NUMERI_INGLESI)) cambia(new RegExp(`\\b${parola}\\b`, 'g'), `${n}`);
+
+  // Gli orari: «8pm», «8:30 p.m.», «noon», «half past 8», «8 o'clock».
+  cambia(/\b(?:at |by |around |about )?(\d{1,2})(?:[:.](\d{2}))?\s*(a|p)\.?m\b\.?/g, (_, h, m, ap) => {
+    let ore = Number(h) % 12; if (ap === 'p') ore += 12;
+    return ` alle ${inDue(ore)}:${m || '00'} `;
+  });
+  cambia(/\b(?:at |by |around )?(noon|midday)\b/g, ' alle 12:00 ');
+  cambia(/\b(?:at )?half past (\d{1,2})\b/g, ' alle $1:30 ');
+  cambia(/\b(?:at |around |about )?(\d{1,2}) ?o'? ?clock\b/g, ' alle $1 ');
+  cambia(/\b(?:at|around|about) (\d{1,2})(?:[:.](\d{2}))?\b/g, (_, h, m) => ` alle ${h}${m ? `:${m}` : ''} `);
+
+  // Le date: «January 1st», «the 3rd of January», «next Friday».
+  cambia(/\b(\d{1,2})(?:st|nd|rd|th)\b/g, '$1');
+  const mesi = Object.keys(MESI_DA_INGLESE).join('|');
+  cambia(new RegExp(`\\b(${mesi})\\.? (?:the )?(\\d{1,2})\\b`, 'g'), (_, m, g) => ` ${g} ${MESI_DA_INGLESE[m]} `);
+  cambia(new RegExp(`\\b(?:the )?(\\d{1,2}) (?:of )?(${mesi})\\b\\.?`, 'g'), (_, g, m) => ` ${g} ${MESI_DA_INGLESE[m]} `);
+  cambia(/\bon (?:the )?(\d{1,2})\b(?! ?[:.]\d)/g, ' il giorno $1 ');
+  cambia(/\bthe day after tomorrow\b|\bday after tomorrow\b/g, ' dopodomani ');
+  cambia(/\btomorrow (?:evening|night)\b/g, ' domani sera ');
+  cambia(/\btomorrow\b/g, ' domani ');
+  cambia(/\b(tonight|this evening|this night)\b/g, ' stasera ');
+  cambia(/\btoday\b/g, ' oggi ');
+  const giorni = Object.keys(GIORNI_DA_INGLESE).join('|');
+  cambia(new RegExp(`\\bnext (${giorni})\\b`, 'g'), (_, g) => ` ${GIORNI_DA_INGLESE[g]} prossimo `);
+  cambia(new RegExp(`\\b(?:on |this |for )?(monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?\\b`, 'g'), (_, g) => ` ${GIORNI_DA_INGLESE[g]} `);
+  cambia(new RegExp(`\\b(?:on|this|next) (mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)\\b`, 'g'), (_, g) => ` ${GIORNI_DA_INGLESE[g]} `);
+  cambia(/\b(another|a different|some other|other) (day|date)\b/g, ' un altro giorno ');
+  cambia(/\b(another|a different|some other|other) (time|hour|slot)\b/g, ' un altro orario ');
+  cambia(/\b(for |at )?(lunch ?time|lunch)\b/g, ' a pranzo ');
+  cambia(/\b(for |at )?dinner\b/g, ' a cena ');
+  cambia(/\b(in the )?evening\b/g, ' sera ');
+
+  // I turni: «the first one», «second seating».
+  cambia(/\b(?:the )?first(?: one| seating| sitting| slot| turn| option)?\b/g, ' il primo ');
+  cambia(/\b(?:the )?second(?: one| seating| sitting| slot| turn| option)?\b/g, ' il secondo ');
+  cambia(/\b(?:the )?third(?: one| seating| sitting| slot| turn| option)?\b/g, ' il terzo ');
+
+  // Le persone.
+  cambia(/\b(just me|only me|by myself|myself|on my own|alone|table for one|for one|one person|just one)\b/g, ' 1 persona ');
+  cambia(/\b(me and my \w+|my \w+ and (?:i|me)|the two of us|two of us|a couple|just us two|us two)\b/g, ' siamo in 2 ');
+  cambia(/\b(\d{1,2}) +of us\b/g, ' siamo in $1 ');
+  cambia(/\b(?:a )?table for +(\d{1,2})(?: (?:people|persons|guests|pax))?\b/g, ' un tavolo per $1 persone ');
+  cambia(/\b(?:we are|we're|we will be|we'll be|there are|there will be|there'll be|a party of|party of|a group of|group of) +(\d{1,2})\b/g, ' siamo in $1 ');
+  cambia(/\b(people|persons|guests|adults|pax|ppl|covers)\b/g, ' persone ');
+  cambia(/\b(person|guest)\b/g, ' persona ');
+
+  // Cosa vuole fare. Prima «cancel» e «change»: «cancel my booking» ha dentro «booking».
+  if (/\b(cancel\w*|can'?t make it|cannot make it|won'?t make it|can no longer|no longer able|not able to come|can'?t come)\b/.test(t)) {
+    cambia(/\b(cancel\w*|can'?t make it|cannot make it|won'?t make it|can no longer \w+|no longer able to \w+|not able to come|can'?t come)\b/g, ' devo cancellare la prenotazione ');
+    cambia(/\b(my|the|our|a) (booking|reservation|table)\b/g, ' ');
+  } else if (/\b(change|modify|move|reschedule|postpone|amend|switch)\b/.test(t)) {
+    cambia(/\b(change|modify|move|reschedule|postpone|amend|switch)\b/g, ' vorrei spostare la prenotazione ');
+    cambia(/\bto\b/g, ' a ');
+    cambia(/\b(my|the|our|a) (booking|reservation|table|time|date|day)\b/g, ' ');
+  } else {
+    cambia(/\b(make a reservation|make a booking|book a table|reserve a table|a reservation|a booking|book|reserve|booking|reservation)\b/g, ' prenotare ');
+  }
+  cambia(/\b(opening hours|opening times|what time do you (open|close)|when are you open|when do you (open|close))\b/g, ' orari ');
+  cambia(/\bare you open\b/g, ' siete aperti ');
+
+  // La colla.
+  cambia(/\b(i would like to|i'd like to|i would like|i'd like|i want to|i want|we would like to|we'd like to|we would like|we'd like|we want to|can i|could i|may i|can we|could we|is it possible to|i need to|i need|we need to|we need)\b/g, ' vorrei ');
+  cambia(/\b(do you have|have you got|is there|are there)\b/g, ' avete ');
+  cambia(/\b(good evening)\b/g, ' buonasera ');
+  cambia(/\b(good morning|good afternoon)\b/g, ' buongiorno ');
+  cambia(/\b(hello|hi|hey)\b/g, ' ciao ');
+  cambia(/\b(thanks|thank you)\b/g, ' grazie ');
+  cambia(/\b(yes|yeah|yep)\b/g, ' sì ');
+  cambia(/\btable\b/g, ' tavolo ');
+  cambia(/\bfor\b/g, ' per ');
+  cambia(/\b(please|the|a|an|on|at|us|some|any|there)\b/g, ' ');
+  cambia(/\band\b/g, ' e ');
+  return t.replace(/\s+/g, ' ').replace(/\b(vorrei)( vorrei)+\b/g, '$1').replace(/\b1 persone\b/g, '1 persona').trim() || testo;
+}
+
+// I pezzi che il motore compone da sé.
+const quantiDetti = (n) => (Number(n) === 1 ? dico('1 persona', '1 person') : `${n} ${dico('persone', 'people')}`);
+const ordinaleInglese = (n) => `${n}${({ 1: 'st', 2: 'nd', 3: 'rd' })[n] || 'th'}`;
+// I valori che il motore passa alle frasi già in italiano («pranzo», « a cena»).
+const VALORI_INGLESI = { pranzo: 'lunch', cena: 'dinner', ' a pranzo': ' for lunch', ' a cena': ' for dinner', 'A pranzo': 'For lunch', 'A cena': 'For dinner' };
+function valoriInLingua(extra) {
+  if (linguaInCorso !== 'en' || !extra) return extra || {};
+  const o = { ...extra };
+  for (const k of ['servizio', 'altro', 'data']) if (typeof o[k] === 'string' && VALORI_INGLESI[o[k]]) o[k] = VALORI_INGLESI[o[k]];
+  return o;
+}
+
+// ── 3. Rispondere ──
+// Le frasi di fabbrica in inglese: STESSE chiavi e STESSI segnaposto di
+// `PREDEFINITI` (una prova lo controlla frase per frase). Il locale le
+// riscrive da «Frasi e domande», scegliendo «English» in cima: la sua copia
+// sta in `settings` con la chiave più «_en». Le frasi delle email (`posta_*`)
+// e quelle per il personale non ci sono: restano in italiano.
+const FRASI_INGLESI = {
+  bot_t_benvenuto: '{saluto} and welcome ✨\nI\'m {assistente} the virtual assistant of {locale}: let\'s book your table in a moment.\n\nFor how many people?',
+  bot_t_bentornato: 'So nice to see you again, {nome}! ✨\n\nFor how many people?',
+  bot_t_quante: 'For how many people?',
+  bot_t_persone_no: 'Sorry, I didn\'t catch how many people 🙏 Just send me the number, for example: 4',
+  bot_t_scelta_benvenuto: '{saluto} ✨\n\nI\'m {assistente} the virtual assistant of {locale}\n\nHow can I help you?\n\n{opzioni}\n\nReply with {numeri}.',
+  bot_t_scelta_bentornato: 'So nice to see you again, {nome}! ✨\n\nHow can I help you?\n\n{opzioni}\n\nReply with {numeri}.',
+  bot_t_scelta_tavolo: 'Book a table',
+  bot_t_scelta_evento: 'Plan an event',
+  bot_t_scelta_feste: '🎄 Celebrate the holidays with us',
+  bot_t_feste_elenco: 'Here is what we have prepared for the holidays 🎄\n\n{esperienze}\n\nWhich one would you like to book? Reply with the number: {numeri}.',
+  bot_t_festa_chiusa: 'For {data} ({festa}) bookings can\'t be made in this chat 🎄\n\nWould you like another day? Just tell me 😊',
+  bot_t_feste_scopri: '👉 Find out more: {link}',
+  bot_t_feste_link: 'How lovely to celebrate with us! 🎄\n\nYou can find the menus and all our holiday offers here:\n👉 {link}\n\nIf you\'d like to book right away, tell me the day you prefer 😊',
+  bot_t_festa_unica: 'For {data} ({festa}) we have a special menu 🎄\n\n{esperienza}\n\nIs that OK for you? Reply YES to book it, or tell me another day.',
+  bot_t_scelta: 'How can I help you?\n\n{opzioni}\n\nReply with {numeri}.',
+  bot_t_eventi: 'Wonderful! 🎉 We host private events, corporate dinners, parties and celebrations.\n\nYou can find our offers and the request form here:\n👉 {link}\n\nIf you\'d also like to book a table, write BOOK.',
+  bot_t_chiamata: 'Hi! 👋 I saw you tried to call us 📞\n\nIf we can\'t answer by voice, write to me here: I\'ll help you right away.\nTo book a table write BOOK.',
+  bot_t_benvenuto_locali: '{saluto} ✨\n\nI\'m {assistente} the virtual assistant of {locale}\nI\'ll take care of your booking.\n',
+  bot_t_bentornato_locali: 'So nice to see you again, {nome}! ✨\n',
+  bot_t_locali: 'Would you like to book for {nomi}?',
+  bot_t_locale_no: 'I didn\'t understand where you\'d like to book.\n\n{scelte}',
+  bot_t_locale_preso: 'Perfect, {scelto} 👍',
+  bot_t_altro_locale_pieno: 'I\'m sorry: {scelto} is fully booked for {data}. 😔',
+  bot_t_altro_locale_restano: 'I\'m sorry, {scelto} only has {posti} left: for how many people would you like to book?',
+  bot_t_altro_locale_sposta: 'The booking for {scelto} is for {data}, and that day can\'t be changed.\n\nIf you can\'t come write CANCEL, or OPERATOR to talk to a person.',
+  bot_t_gia_altro_locale: '{saluto} {nome}! \nYou already have a confirmed booking:\n\n🍝 {scelto}\n📅 {data}\n🕘 {ora}\n👥 {persone} people\n\nWhat would you like to do?\n\n• To cancel it, write CANCEL.\n• To make another booking, write NEW.',
+  bot_t_annulla_altro_locale: 'Are you sure you want to cancel the booking?\n\n🍝 {scelto}\n📅 {data}\n🕘 {ora}\n👥 {persone} people\n\nWrite YES to confirm',
+  bot_t_benvenuto_esperienze: '{saluto} and welcome ✨\nI\'m {assistente} the virtual assistant of {locale}: let\'s book your table in a moment.',
+  bot_t_bentornato_esperienze: 'So nice to see you again, {nome}! ✨\n',
+  bot_t_orari: 'We are open:\n{orari}',
+  bot_t_orari_giorno: 'On {data} we are open:\n{orari}',
+  bot_t_orari_giorno_chiuso: 'On {data} we are closed.',
+  bot_t_esperienze: 'Here is what you can book with us:\n\n{esperienze}\n\nWhich one would you like? Reply with the number: {numeri}.',
+  bot_t_esperienze_feste: '✨ For the holidays:',
+  bot_t_esperienze_giorno: '{data}{servizio} you can choose:\n\n{esperienze}\n\nWhich one do you prefer? Reply with the number: {numeri}.',
+  bot_t_esperienza_no: 'I didn\'t understand which one you prefer 🙏 Reply with the number: {numeri}.\n\n{esperienze}',
+  bot_t_esperienza_al_tavolo: 'No problem, you can choose the menu directly at the table 😊',
+  bot_t_esperienza_quale: 'We have more than one 🙂\n\n{esperienze}\n\nWhich one do you prefer? Reply with the number: {numeri}.',
+  bot_t_esperienza_altra: 'No problem 🙂 Here is again what you can book:\n\n{esperienze}\n\nWhich one do you prefer? Reply with the number: {numeri}.',
+  bot_t_esperienza_presa: 'Perfect, {esperienza} 👍',
+  bot_t_esperienza_menu: '📖 If you\'d like to see it, write MENU.',
+  bot_t_menu_esperienza: '📖 {esperienza}: here is the menu ✨\n👉 {link}',
+  bot_t_esperienza_senza_menu: 'I don\'t have a menu to send you for “{esperienza}”: our staff will tell you about it at the table. 🙂',
+  bot_t_menu_quale_esperienze: 'Which menu would you like to see? ✨\n\n{menu}\n\nSend me the name or the number.',
+  bot_t_esperienza_chiusa: '{esperienza}: not available for {data} ({quando}).\n\nWould you like to choose another day?',
+  bot_t_esperienza_finita: 'I have no other days to offer for {esperienza}.',
+  bot_t_menu: 'Here is our menu 🍽️\n👉 {link}',
+  bot_t_menu_prenota: 'If you\'d like to book, just tell me for how many people.',
+  bot_t_menu_riprendi: 'Let\'s pick up where we left off: {cosa}?',
+  bot_t_menu_degustazione: 'And this is our tasting menu ✨\n👉 {link}',
+  bot_t_menu_nessuno: 'I can\'t send you the menus right now: please ask our staff, they\'ll be happy to tell you about them. 🙂',
+  bot_t_menu_rimando: 'I sent it to you a little while ago 🙂 Shall I send it again? Write YES or NO.',
+  bot_t_menu_invito: '📖 If you\'d like to take a look at the menu first, write MENU.',
+  bot_t_menu_quale: 'We have two menus: which one would you like to see? ✨\nWrite MENU for the menu or TASTING for the tasting menu.',
+  bot_t_giorno: 'Which day do you prefer? These still have availability:\n',
+  bot_t_giorno_no: 'Sorry, I didn\'t understand the day 🙏 Choose one of these, or write it to me (for example “Saturday”):\n',
+  bot_t_chiuso: 'Unfortunately {locale} is closed that day. \n\nWould you like to choose another day?',
+  bot_t_troppo_lontano: '{data} is too far ahead: I\'ll have a member of our staff reply to you.',
+  bot_t_servizio: 'For {data}, do you prefer lunch or dinner? 🍽️',
+  bot_t_servizio_no: 'I didn\'t understand: for {data}, do you prefer lunch or dinner?',
+  bot_t_ora_turno: 'For {data} we have availability in these seatings:\n\n{turni}\n\nWhich one do you prefer?',
+  bot_t_ora_orari: 'For {data}{servizio} I have these times:\n\n{orari}\n\nWhich one do you prefer?',
+  bot_t_ora: 'For {data} we have availability at the following times:\n',
+  bot_t_turno_unico: '{riassunto}: we\'ll be expecting you on {data} at {ora} ✨\n\nIs that OK? Reply YES and we\'ll continue.',
+  bot_t_unico_va_bene: 'Is that OK? Write YES to continue.',
+  bot_t_unico_no: 'All right 👍 Here are other days with availability for {servizio}:\n',
+  bot_t_unico_no_altro: 'If instead {data} works for you for {altro}, write “{altro}”.',
+  bot_t_servizio_chiuso: 'For {data} we are closed for {servizio}, but we have availability at these times:\n',
+  bot_t_servizio_esperienza: '{esperienza}: not available for {data} for {servizio} ({quando}), but there are these times:\n',
+  bot_t_servizio_pieno: 'For {data} we are fully booked for {servizio}, but these times are still available:\n',
+  bot_t_ora_vicina: 'ℹ️ We don\'t have a seating at {scritto}: I\'ve noted {ora}. If you prefer another time, just tell me.',
+  bot_t_ora_niente: 'We don\'t have a seating at {scritto}. These are the available ones:\n',
+  bot_t_ora_quale: 'We have more than one seating at {scritto}: please send me the exact time.\n',
+  bot_t_ora_cambiata: '👍 I\'ve noted {ora}.',
+  bot_t_giorno_cambiato: '👍 I\'ve noted {data} at {ora}.',
+  bot_t_ora_no: 'Sorry, I didn\'t understand which time 🙏 Write it like this, for example: 21:30\n',
+  bot_t_ora_piena: 'I\'m sorry, we are already fully booked at {ora}.\n\nHere are the times still available:\n',
+  bot_t_ora_tardi: '{ora} is not possible.\n\nHere are the times still available:\n',
+  bot_t_completo: 'I\'m sorry, we have no more availability for {data}.\n\nWould you like to choose another day?\n\n',
+  bot_t_tutto_pieno: 'For {data} we have no availability for {persone} people 🙏',
+  bot_t_attesa_proposta: 'If you like, I\'ll write to you as soon as a table becomes available {quando}: reply YES and I\'ll put you on the waiting list.',
+  bot_t_attesa_segnata: 'Perfect, you\'re on the waiting list {quando} for {persone} people. 📝\n\nIf a table becomes available I\'ll write to you here, and you\'ll have {minuti} minutes to confirm.\n\nIf you change your mind write CANCEL.',
+  bot_t_attesa_gia: 'You\'re already on the waiting list {quando}: as soon as a table becomes available I\'ll write to you.',
+  bot_t_attesa_libero: '🎉 A table has become available {quando} for {persone} people!\n\nDo you want it? Reply YES within {minuti} minutes, otherwise I\'ll offer it to the next person on the list.',
+  bot_t_attesa_rinuncia: 'All right, I\'ve removed you from the waiting list. If you\'d like to book another day, tell me for how many people.',
+  bot_t_attesa_ripieno: 'I\'m sorry, in the meantime that table was taken. 😔\nYou\'re still on the list: I\'ll write again if one becomes available.',
+  bot_t_attesa_scaduta: 'I didn\'t receive your reply in time, so the table {quando} went back to the others on the list. 😔\n\nYou\'re still on the list: if another one becomes available I\'ll write to you here.',
+  bot_t_attesa_tolta: 'I\'ve removed you from the waiting list. If you\'d like to book, tell me for how many people.',
+  bot_t_attesa_rimossa: 'I\'ve removed you from the waiting list {quando}: I won\'t write to you if a table becomes available.\n\nIf you need a table, write to me whenever you like.',
+  bot_t_nome: 'What name shall I put the table under? First name and surname, please.',
+  bot_t_telefono: 'Which number can we call you on if needed?\n\nWrite OK to use this one, or send me the right number.',
+  bot_t_telefono_no: 'I didn\'t understand the number. \nPlease write it in full (for example 3331234567)',
+  bot_t_note: 'Almost done! Any allergies, intolerances or special requests (a birthday, a high chair…)?\n\nIf there\'s nothing, write NONE.',
+  bot_t_ora_presa: 'Perfect, at {ora} 👍',
+  bot_t_ora_gia_servizio: 'Yes, for {servizio} 😊 Which of these times do you prefer?\n',
+  bot_t_ora_gia_detta: 'There is availability on {data} at {ora} ✨',
+  bot_t_note_quale: 'Go ahead 😊 What should we know?',
+  bot_t_nota_domanda: 'Noted 📝 Our staff will find it on your booking. If anything needs confirming, the restaurant will write to you directly.',
+  bot_t_riepilogo: 'Here is your booking:\n\n📅 {data}\n🕘 {ora}\n👥 {quanti}\n🍽️ {esperienza}\n👤 {nome}\n📝 {note}\n\nDo you confirm? Write YES to confirm.',
+  bot_t_daccordo: 'All right! 😊\n\nI\'m here: if you need anything else, just write to me.',
+  bot_t_email: 'Here is your booking:\n\n📅 {data}\n🕘 {ora}\n👥 {quanti}\n🍽️ {esperienza}\n👤 {nome}\n📝 {note}\n\nTo confirm it I just need your email: I\'ll send you the summary there.\n(If you\'ve changed your mind, write NO.)',
+  bot_t_email_no: 'I need your email to confirm the booking.\nPlease write it in full, for example: name@example.com\n\n(if you\'ve changed your mind, write NO)',
+  bot_t_nome_nostro: '\n\n(I used the name from last time. If you\'re booking for someone else, send me the right name.)',
+  bot_t_nome_altro: 'For {nome}, like last time?\n\nWrite YES, or send me the right name.',
+  bot_t_telefono_altro: 'Which number can we reach {nome} on, if needed?\n\nWrite NO if you prefer we call you.',
+  bot_t_pagamento: 'Perfect {nome}, we\'re almost there ✨\n\n📅 {data}  🕘 {ora}  👥 {persone}\n\n💳 To pay now: {importo}\n{resto}\n⚠️ The table is NOT booked yet: it will be as soon as I receive the payment.\nI\'m holding your table until {scadenza}.\n\nAfter paying come back here: I\'ll send you the confirmation.\n\n👉 Pay here:\n{link}',
+  bot_t_pagamento_lento: 'I\'ve received your request, {nome} ✨\n\n📅 {data}  🕘 {ora}  👥 {persone}\n\nI\'m preparing the payment link: I\'ll send it here as soon as it\'s ready.\nI\'m holding your table.',
+  bot_t_pagata: '✅ Booking CONFIRMED, {nome}!\n\n📅 {data}  🕘 {ora}  👥 {persone}\n💳 Received {importo}\n\nWe look forward to seeing you! If something comes up write CANCEL.',
+  bot_t_caparra: '✅ Booking confirmed, {nome}!\n\n📅 {data}  🕘 {ora}  👥 {persone}\n\nThe table is yours: there\'s nothing else you need to do.\nIf something comes up write CANCEL.\n\nIf you like, you can leave a deposit of {importo} right now.\n{resto}\n👉 Pay the deposit here:\n{link}',
+  bot_t_pagamento_email: 'Perfect {nome}, we\'re almost there ✨\n\n📅 {data}  🕘 {ora}  👥 {persone}\n\n💳 To pay now: {importo}\n{resto}\n📧 I\'ve sent an email to {email} with the button to pay.\nIf you can\'t find it check your spam folder too, or write LINK and I\'ll send it here.\n\n⚠️ The table is NOT booked yet: it will be as soon as I receive the payment.\nI\'m holding your table until {scadenza}.\n\nAfter paying come back here: I\'ll send you the confirmation.',
+  bot_t_caparra_email: '✅ Booking confirmed, {nome}!\n\n📅 {data}  🕘 {ora}  👥 {persone}\n\nThe table is yours: there\'s nothing else you need to do.\nIf something comes up write CANCEL.\n\nIf you like, you can leave a deposit of {importo} right now.\n{resto}\n📧 I\'ve sent an email to {email} with the button to pay it.\nIf you can\'t find it check your spam folder too, or write LINK and I\'ll send it here.',
+  bot_t_caparra_ricevuta: '💳 We\'ve received your deposit of {importo}, {nome}. Thank you!\n\n📅 {data}  🕘 {ora}  👥 {persone}\n{resto}\nWe look forward to seeing you!',
+  bot_t_pagamento_scaduto: '⏰ The time to pay has expired and I\'ve released the table.\n\nYou have not been charged.\nIf you\'d still like to come write NEW and we\'ll start again.',
+  bot_t_consenso_domanda: '📬 One last thing, {nome}: would you like to receive news from {locale} by email now and then — events, holiday menus, offers?\n\nReply YES or NO.',
+  bot_t_consenso_si: 'Thank you! ✨ We\'ll write to {email} only when there\'s something nice to share.\nIf one day you no longer want our news, write NO NEWSLETTER.',
+  bot_t_consenso_no: 'That\'s perfectly fine 👍 We won\'t send you promotional emails.',
+  bot_t_newsletter_no: 'Done ✅ You won\'t receive our news any more, neither by email nor on WhatsApp.\nBookings work as usual.',
+  bot_t_conferma: '✅ Done, {nome}: the table is yours!\n\nIf anything comes up just write to me here, also to move or cancel it.\n\nSee you soon at {locale} ✨',
+  bot_t_rinuncia: 'No problem, I haven\'t booked anything 👍\n\nI\'m here whenever you like. We hope to see you soon at {locale} ✨',
+  bot_t_ritardo: 'Thank you for letting us know 🙏\nI\'ve written it on your booking for today at {ora}: our staff will see it right away.\nIf anything else changes, just write to me here.',
+  bot_t_lasciato: 'All right, I haven\'t changed anything: your booking stays as it was. ✨',
+  bot_t_ricominciamo: 'If you prefer, write OPERATOR and I\'ll pass you to a member of our staff, or RESTART to start again.',
+  bot_t_riscrivi: 'Sorry, I didn\'t quite understand 🙏 Could you write it another way?\n{esempio}',
+  bot_t_ricominciato: 'All right, let\'s start again! 🙂',
+  bot_t_indietro: 'All right, let\'s go back 🙂',
+  bot_t_indietro_inizio: 'We\'re already at the first question 🙂',
+  bot_t_richiamo: 'Are you still there? 🙂\n\nI was asking you {cosa}: just reply here and we\'ll finish in a moment.\n\nIf you prefer to start again write RESTART.',
+  bot_t_ripresa: 'Welcome back! 🙂\n\nWe had stopped at the booking {prenotazione}.\n\nShall we complete it? Write YES, or tell me what you need.',
+  bot_t_ripresa_si: 'Perfect, let\'s pick up where we left off! 👍',
+  bot_t_ripresa_no: 'All right, I\'ll leave that booking.',
+  bot_t_gia_prenotato: '{saluto} {nome}! \nYou already have a confirmed booking:\n\n📅 {data}\n🕘 {ora}\n👥 {persone} people\n\nWhat would you like to do?\n\n• To move it to another day, write CHANGE.\n• To cancel it, write CANCEL.\n• To book another table, write NEW.',
+  bot_t_gia_prenotate: '{saluto} {nome}!\nYou have {quante} confirmed bookings:\n\n{elenco}\n\nWhat would you like to do?\n\n• To move one to another day, write CHANGE.\n• To cancel one, write CANCEL.\n• To book another table, write NEW.',
+  bot_t_annulla_quale: 'Are you sure you want to cancel the booking?\n\n📅 {data}\n🕘 {ora}\n👥 {persone} people\n\nWrite YES to confirm',
+  bot_t_annullata: '✅ Booking cancelled.\n\nThank you for letting us know.\nWe hope to welcome you soon at {locale}. ✨',
+  bot_t_annulla_niente: 'I can\'t find any bookings under this number 🤔\n\nIf you booked with another number, or think there\'s a mistake, write OPERATOR and I\'ll pass you to a member of our staff.',
+  bot_t_quale_annulla: 'Which booking would you like to cancel?\n\n{elenco}\n\nReply with the number shown.\n',
+  bot_t_quale_sposta: 'Which booking would you like to change?\n\n{elenco}\n\nReply with the number shown.\n',
+  bot_t_sposta_quale: 'Your booking is:\n\n📅 {data}\n🕘 {ora}\n👥 {persone}\n\nWhich day would you like to move it to?\n',
+  bot_t_sposta_conferma: 'I\'ll move your booking to:\n\n📅 {data}\n🕘 {ora}\n👥 {persone}\n\nWrite YES to confirm',
+  bot_t_spostata: '✅ Moved! \nWe\'ll be expecting you on {data} at {ora}.\n\nIf something comes up write in this chat.',
+  bot_t_sposta_pieno: 'I\'m sorry, there\'s no longer availability for {data} at {ora}.\n\n⚠️ Your booking for {vecchiaData} at {vecchiaOra} stays as it was: I haven\'t changed anything.',
+  bot_t_annullata_locale: 'Hi {nome}, \nwe\'re writing to let you know that your booking at {scelto} for {data} at {ora} has been cancelled.\n\n{locale}',
+  bot_t_manuale: 'Hi {nome}! \nWe confirm your booking at {locale}:\n\n📅 {data} \n🕘 {ora}  \n👥 {persone}\n\nIf something comes up write in this chat.',
+  bot_t_modificata: 'Hi {nome}, we\'ve updated your booking:\n\n📅 {data} \n🕘 {ora} \n👥 {persone}\n\nSee you soon!\n',
+  bot_t_promemoria: 'Hi {nome}! ✨\n\nA reminder of your booking: {data} at {ora}, for {persone} people.\n\nWe look forward to seeing you!\n{locale}',
+  bot_t_recensione: 'Hi {nome}! ✨\n\nThank you for choosing {locale} and for sharing your experience with us.\n\nIf you enjoyed it, we\'d really appreciate a review: your opinion is precious to us. ❤️\n\n{link}\n\nIf you no longer want to receive messages like this, write STOP.\n\nIf instead something didn\'t go as you had hoped, write to us directly here. We\'ll be glad to listen.',
+  bot_t_operatore: 'Of course! 😊\n\nI\'ve passed your request to a member of our staff.\nThey\'ll reply as soon as they\'re free — during service it may take a few minutes.\n\nSee you soon! ✨',
+  bot_t_operatore_chiuso: 'Of course! 😊\n\nThe restaurant is closed right now, but I\'ve already passed your request to a member of our staff: they\'ll reply {quando}, from {apertura}.\n\nSee you soon! ✨',
+  bot_t_prefisso_umano: '👋 You\'re now talking to {nome} from the {locale} team.',
+  bot_t_ingresso_locale: '👋 From here a member of the {locale} staff will reply.',
+  bot_t_umano_finito: '✅ The conversation with {nome} has ended — thank you for writing to us!\n\nFrom now on the virtual assistant replies again: I can help you with bookings.\nIf you need a person again, write OPERATOR.',
+  bot_t_uscita_locale: '✅ Our staff member has finished — thank you for writing to us!\n\nFrom now on the virtual assistant replies again: I can help you with bookings.\nIf you need a person again, write OPERATOR.',
+  bot_t_nonho_aperto: 'I\'m not sure I understood your request. 😊\n\nI\'m putting you in touch with a member of our staff, who will be able to help you.',
+  bot_t_nonho_chiuso: 'I didn\'t understand your request. 😊\n\nI\'ve passed your message to a member of our staff, who will reply when the restaurant reopens.\n\nSee you soon! ✨',
+  bot_t_troppe: 'To help you best, I\'m passing you to a member of our staff.\n\nThey\'ll reply as soon as possible. ✨\n',
+};
+// Le frasi inglesi IN USO: quelle di fabbrica, con sopra quelle riscritte dal
+// locale. Una sola lettura, e solo per le chat in inglese.
+//
+// ⚠️ Una frase che il locale ha SVUOTATO in italiano (per non farla dire: un
+// invito, un avviso) resta vuota anche in inglese, finché non ne scrive una
+// inglese: sennò quello che ha tolto ricomparirebbe ai clienti stranieri.
+function frasiInglesi(db, italiane = null) {
+  let sue = new Map();
+  try {
+    sue = new Map(db.prepare("SELECT key, value FROM settings WHERE key LIKE 'bot|_t|_%|_en' ESCAPE '|'").all().map((r) => [r.key, r.value]));
+  } catch { /* nessuna riscritta */ }
+  const f = {};
+  for (const [chiave, fabbrica] of Object.entries(FRASI_INGLESI)) {
+    const sua = sue.get(`${chiave}_en`);
+    if (sua !== undefined && sua !== null) f[chiave] = sua;
+    else f[chiave] = (italiane && italiane[chiave] === '') ? '' : fabbrica;
+  }
+  return f;
+}
 
 // ---------------------------------------------------------------------------
 //  Capire il testo del cliente
@@ -1565,6 +2069,7 @@ function dataBreve(iso) {
 function dataItaliana(iso) {
   const [a, m, g] = String(iso).split('-').map(Number);
   const d = new Date(a, m - 1, g);
+  if (linguaInCorso === 'en') return `${GIORNI_INGLESI[d.getDay()]} ${g} ${MESI_INGLESI[m - 1]}`;
   return `${NOMI_GIORNI[d.getDay()]} ${g} ${NOMI_MESI[m - 1]}`;
 }
 // Più giorni in poco spazio: «giovedì 24 dicembre» se è uno, «24 e 25
@@ -1577,9 +2082,9 @@ function giorniCorti(giorni) {
     const ultimo = perMese[perMese.length - 1];
     if (ultimo && ultimo.m === m) ultimo.g.push(g); else perMese.push({ m, g: [g] });
   }
-  const insieme = (x) => (x.length === 1 ? String(x[0]) : `${x.slice(0, -1).join(', ')} e ${x[x.length - 1]}`);
-  const pezzi = perMese.map((x) => `${insieme(x.g)} ${NOMI_MESI[x.m - 1]}`);
-  return pezzi.length === 1 ? pezzi[0] : `${pezzi.slice(0, -1).join(', ')} e ${pezzi[pezzi.length - 1]}`;
+  const insieme = (x) => (x.length === 1 ? String(x[0]) : `${x.slice(0, -1).join(', ')} ${dico('e', 'and')} ${x[x.length - 1]}`);
+  const pezzi = perMese.map((x) => `${insieme(x.g)} ${(linguaInCorso === 'en' ? MESI_INGLESI : NOMI_MESI)[x.m - 1]}`);
+  return pezzi.length === 1 ? pezzi[0] : `${pezzi.slice(0, -1).join(', ')} ${dico('e', 'and')} ${pezzi[pezzi.length - 1]}`;
 }
 
 // ⚠️ IL NUMERO DI UNA DATA NON È UN NUMERO DI PERSONE (22 novembre 2026).
@@ -2089,6 +2594,7 @@ function eSalutoStorto(testo) {
 // quelle che un ristorante si è riscritto a modo suo. Un segnaposto nuovo
 // avrebbe funzionato solo per chi non ha mai toccato niente.
 function salutoOra(adesso = new Date()) {
+  if (linguaInCorso === 'en') return adesso.getHours() < 12 ? 'Good morning' : adesso.getHours() < 18 ? 'Good afternoon' : 'Good evening';
   return adesso.getHours() < 14 ? 'Buongiorno' : 'Buonasera';
 }
 
@@ -3792,19 +4298,36 @@ const ESEMPI_FISSI = {
   sposta_conferma: 'Rispondi SÌ oppure NO.',
   annulla_conferma: 'Rispondi SÌ oppure NO.',
 };
+const ESEMPI_FISSI_INGLESI = {
+  servizio: 'For example “lunch” or “dinner”.',
+  sposta_servizio: 'For example “lunch” or “dinner”.',
+  esperienza: 'For example the number: “1”.',
+  persone: 'For example “4”.',
+  scelta: 'For example “1” for a table, “2” for an event.',
+  nome: 'For example “John Smith”.',
+  nome_altro: 'For example “John Smith”.',
+  nome_nuovo: 'For example “John Smith”.',
+  telefono: 'For example “333 123 4567”.',
+  telefono_altro: 'For example “333 123 4567”.',
+  email: 'For example “name@example.com”.',
+  conferma: 'Reply YES or NO.',
+  sposta_conferma: 'Reply YES or NO.',
+  annulla_conferma: 'Reply YES or NO.',
+};
 function esempioPer(passo, d = {}, adesso = new Date()) {
   if (['giorno', 'sposta_giorno', 'attesa_offerta'].includes(passo)) {
     const giorni = (Array.isArray(d.giorni) ? d.giorni : []).filter((x) => /^\d{4}-\d{2}-\d{2}$/.test(String(x)));
     const comeGiorno = (iso) => { const [a, m, g] = iso.split('-').map(Number); return new Date(a, m - 1, g); };
     const primo = giorni.length ? comeGiorno(giorni[0]) : piuGiorni(adesso, 3);
     const altro = giorni.length > 1 ? comeGiorno(giorni[giorni.length - 1]) : piuGiorni(adesso, 10);
+    if (linguaInCorso === 'en') return `For example “${GIORNI_INGLESI[primo.getDay()]}” or “${altro.getDate()} ${MESI_INGLESI[altro.getMonth()]}”.`;
     return `Per esempio «${NOMI_GIORNI[primo.getDay()]}» oppure «${altro.getDate()} ${NOMI_MESI[altro.getMonth()]}».`;
   }
   if (passo === 'ora' || passo === 'sposta_ora') {
     const turno = (Array.isArray(d.turni) ? d.turni : []).find((x) => /^\d{1,2}:\d{2}$/.test(String(x)));
-    return `Per esempio «${turno || '20:30'}».`;
+    return dico(`Per esempio «${turno || '20:30'}».`, `For example “${turno || '20:30'}”.`);
   }
-  return ESEMPI_FISSI[passo] || '';
+  return (linguaInCorso === 'en' ? ESEMPI_FISSI_INGLESI : ESEMPI_FISSI)[passo] || '';
 }
 
 // La riga dell'esperienza nel riepilogo, per chi ha riscritto la frase prima
@@ -4669,11 +5192,11 @@ function interpretaLocale(testo, lista) {
 
 // I giorni a parole: «dal lunedì al venerdì», «il sabato», «la domenica»,
 // «il venerdì e il sabato». La settimana comincia dal lunedì.
-const conArticolo = (g) => (g === 0 ? 'la domenica' : `il ${NOMI_GIORNI[g]}`);
+const conArticolo = (g) => (linguaInCorso === 'en' ? `on ${GIORNI_INGLESI[g]}s` : (g === 0 ? 'la domenica' : `il ${NOMI_GIORNI[g]}`));
 function giorniDetti(giorni) {
   const ordine = [1, 2, 3, 4, 5, 6, 0];
   const presenti = ordine.filter((g) => giorni.includes(g));
-  if (presenti.length === 7) return 'tutti i giorni';
+  if (presenti.length === 7) return dico('tutti i giorni', 'every day');
   const serie = [];
   for (const g of presenti) {
     const ultima = serie[serie.length - 1];
@@ -4681,9 +5204,10 @@ function giorniDetti(giorni) {
     else serie.push([g]);
   }
   const pezzi = serie.flatMap((s) => (s.length >= 3
-    ? [`dal ${NOMI_GIORNI[s[0]]} ${s[s.length - 1] === 0 ? 'alla' : 'al'} ${NOMI_GIORNI[s[s.length - 1]]}`]
+    ? [linguaInCorso === 'en' ? `from ${GIORNI_INGLESI[s[0]]} to ${GIORNI_INGLESI[s[s.length - 1]]}`
+      : `dal ${NOMI_GIORNI[s[0]]} ${s[s.length - 1] === 0 ? 'alla' : 'al'} ${NOMI_GIORNI[s[s.length - 1]]}`]
     : s.map(conArticolo)));
-  return pezzi.length <= 1 ? pezzi.join('') : `${pezzi.slice(0, -1).join(', ')} e ${pezzi[pezzi.length - 1]}`;
+  return pezzi.length <= 1 ? pezzi.join('') : `${pezzi.slice(0, -1).join(', ')} ${dico('e', 'and')} ${pezzi[pezzi.length - 1]}`;
 }
 // Quando vale: «dal lunedì al venerdì a pranzo», «dal lunedì al sabato a
 // cena e la domenica a pranzo», «tutti i giorni, a pranzo e a cena».
@@ -4692,14 +5216,14 @@ function quandoDetto(e) {
   // Solo nelle festività: «per Natale e Capodanno».
   if (!p.length && !c.length) {
     const feste = [...new Set(e.feste || [])];
-    return feste.length ? `per ${feste.length === 1 ? feste[0] : `${feste.slice(0, -1).join(', ')} e ${feste[feste.length - 1]}`}` : '';
+    return feste.length ? `${dico('per', 'for')} ${feste.length === 1 ? feste[0] : `${feste.slice(0, -1).join(', ')} ${dico('e', 'and')} ${feste[feste.length - 1]}`}` : '';
   }
-  if (p.length && c.length && p.join() === c.join()) return `${giorniDetti(p)}, a pranzo e a cena`;
+  if (p.length && c.length && p.join() === c.join()) return `${giorniDetti(p)}, ${dico('a pranzo e a cena', 'for lunch and dinner')}`;
   const pezzi = [];
-  if (p.length) pezzi.push([p.length, `${giorniDetti(p)} a pranzo`]);
-  if (c.length) pezzi.push([c.length, `${giorniDetti(c)} a cena`]);
+  if (p.length) pezzi.push([p.length, `${giorniDetti(p)} ${dico('a pranzo', 'for lunch')}`]);
+  if (c.length) pezzi.push([c.length, `${giorniDetti(c)} ${dico('a cena', 'for dinner')}`]);
   // Prima il servizio con più giorni: «dal lunedì al sabato a cena e la domenica a pranzo».
-  return pezzi.sort((x, y) => y[0] - x[0]).map((x) => x[1]).join(' e ');
+  return pezzi.sort((x, y) => y[0] - x[0]).map((x) => x[1]).join(dico(' e ', ' and '));
 }
 // Chi al menu non sceglie (lo dice, o due risposte che non si capiscono)
 // prenota lo stesso: sulla prenotazione, al posto dell'esperienza, c'è questo.
@@ -4747,7 +5271,7 @@ function elencoEsperienze(esperienze, opzioni = {}) {
 // «1, 2 o 3»: i numeri da scrivere, nella domanda sotto un elenco.
 function numeriDetti(numeri) {
   const n = numeri.map(String);
-  return n.length <= 1 ? n.join('') : `${n.slice(0, -1).join(', ')} o ${n[n.length - 1]}`;
+  return n.length <= 1 ? n.join('') : `${n.slice(0, -1).join(', ')} ${dico('o', 'or')} ${n[n.length - 1]}`;
 }
 const daUnoA = (k) => Array.from({ length: k }, (_, i) => i + 1);
 // Vale quel giorno (a quel servizio, se detto)? Per restringere l'elenco a
@@ -4788,6 +5312,7 @@ function valeIlGiorno(e, iso, servizio, cfg) {
 // («la domenica»).
 function giorniDellaRiga(giorni) {
   const detti = giorniDetti(giorni);
+  if (linguaInCorso === 'en') return detti.replace(/\bon /g, '');
   return / e /.test(detti) ? detti.replace(/(^|, | e )(?:il|la) /g, '$1') : detti;
 }
 function orariDetti(cfg, solo = null) {
@@ -4802,12 +5327,12 @@ function orariDetti(cfg, solo = null) {
       const da = Math.min(...sue.map((f) => inMinuti(f.da)));
       const a = Math.max(...sue.map((f) => Math.max(inMinuti(f.a), inMinuti(f.da))));
       // Un orario solo (i turni di prima, senza fine): «dalle 20:00».
-      const chiave = a > da ? `${daMinuti(da)}–${oraDetta(daMinuti(a))}` : `dalle ${daMinuti(da)}`;
+      const chiave = a > da ? `${daMinuti(da)}–${oraDetta(daMinuti(a))}` : `${dico('dalle', 'from')} ${daMinuti(da)}`;
       if (!perOrario.has(chiave)) perOrario.set(chiave, []);
       perOrario.get(chiave).push(g);
     }
     if (!perOrario.size) continue;
-    const testa = servizio === 'pranzo' ? '🍽️ Pranzo' : '🌙 Cena';
+    const testa = servizio === 'pranzo' ? dico('🍽️ Pranzo', '🍽️ Lunch') : dico('🌙 Cena', '🌙 Dinner');
     const orari = [...perOrario.entries()];
     pezzi.push(orari.length === 1
       ? `${testa}: ${orari[0][0]}, ${giorniDetti(orari[0][1])}.`
@@ -4815,7 +5340,7 @@ function orariDetti(cfg, solo = null) {
   }
   if (!pezzi.length) return '';
   const chiusi = solo ? [] : [0, 1, 2, 3, 4, 5, 6].filter((g) => !(fasce[g] || []).length);
-  if (chiusi.length) pezzi.push(`Chiusi ${giorniDetti(chiusi)}.`);
+  if (chiusi.length) pezzi.push(`${dico('Chiusi', 'Closed')} ${giorniDetti(chiusi)}.`);
   // A righe sciolte, una riga vuota fra un blocco e l'altro: sennò la cena
   // si attacca all'ultimo orario del pranzo.
   return pezzi.join(pezzi.some((p) => p.includes('\n')) ? '\n\n' : '\n');
@@ -4834,8 +5359,8 @@ function orariDelGiorno(db, cfg, iso) {
     if (!sue.length) continue;
     const da = Math.min(...sue.map((f) => inMinuti(f.da)));
     const a = Math.max(...sue.map((f) => Math.max(inMinuti(f.a), inMinuti(f.da))));
-    const orario = a > da ? `${daMinuti(da)}–${oraDetta(daMinuti(a))}` : `dalle ${daMinuti(da)}`;
-    righe.push(`${servizio === 'pranzo' ? '🍽️ Pranzo' : '🌙 Cena'}: ${orario}`);
+    const orario = a > da ? `${daMinuti(da)}–${oraDetta(daMinuti(a))}` : `${dico('dalle', 'from')} ${daMinuti(da)}`;
+    righe.push(`${servizio === 'pranzo' ? dico('🍽️ Pranzo', '🍽️ Lunch') : dico('🌙 Cena', '🌙 Dinner')}: ${orario}`);
   }
   return righe.join('\n');
 }
@@ -5036,6 +5561,18 @@ function statisticheMenu(db, dal, al) {
 // degustazione per il compleanno» è una nota), i nomi sono nomi, le offerte
 // della lista d'attesa scadono per conto loro, e i comandi della sala sono
 // un'altra cosa.
+const DOMANDA_DOPO_IL_MENU_INGLESE = {
+  inizio: '', persone: '',
+  esperienza: 'which experience do you prefer',
+  scelta: 'would you like to book a table or plan an event',
+  locale: 'where would you like to book', altro_locale_persone: 'for how many people',
+  giorno: 'which day', servizio: 'lunch or dinner', ora: 'what time',
+  telefono: 'your phone number', telefono_altro: 'the phone number',
+  email: 'your email address', conferma: 'do you confirm the booking',
+  sposta_giorno: 'which day shall I move it to', sposta_servizio: 'lunch or dinner', sposta_ora: 'what time shall I move it to',
+  sposta_conferma: 'do you confirm the change',
+};
+const domandaDopoIlMenu = (passo) => (linguaInCorso === 'en' ? DOMANDA_DOPO_IL_MENU_INGLESE : DOMANDA_DOPO_IL_MENU)[passo];
 const DOMANDA_DOPO_IL_MENU = {
   inizio: '', persone: '',          // niente da riprendere: si propone di prenotare
   esperienza: 'quale esperienza preferisci',
@@ -5162,6 +5699,25 @@ const COSA_MANCA = {
   nome_altro: 'a che nome segnarla',
   telefono_altro: 'il numero di telefono della persona per cui prenoti',
 };
+const COSA_MANCA_INGLESE = {
+  scelta: 'whether you\'d like to book a table or plan an event',
+  locale: 'where you\'d like to book',
+  altro_locale_persone: 'for how many people',
+  esperienza: 'which experience you prefer',
+  persone: 'for how many people',
+  giorno: 'for which day',
+  servizio: 'whether you prefer lunch or dinner',
+  ora: 'the time',
+  nome: 'your name',
+  telefono: 'your phone number',
+  note: 'whether you have any allergies or special requests',
+  email: 'your email address',
+  nome_nuovo: 'the name',
+  nome_altro: 'which name to put it under',
+  telefono_altro: 'the phone number of the person you\'re booking for',
+};
+// Cosa si stava chiedendo, nella lingua della chat che si sta elaborando.
+const cosaManca = (passo) => (linguaInCorso === 'en' ? COSA_MANCA_INGLESE : COSA_MANCA)[passo] || dico('i dettagli della prenotazione', 'the details of your booking');
 const PASSI_DA_RICHIAMARE = Object.keys(COSA_MANCA);
 
 // «Non voglio più prenotare», «lascia stare», «ho cambiato idea»: il cliente
@@ -5251,7 +5807,12 @@ function daRichiamare(db, cfg, adesso = new Date()) {
     if (conversazioneScaduta(r, adesso)) return false;
     const fermi = minutiFermi(r, adesso);
     return fermi !== null && fermi >= minuti;
-  }).map((r) => ({ ...r, cosa: COSA_MANCA[r.passo] || 'i dettagli della prenotazione' }));
+  }).map((r) => {
+    // A chi scrive in inglese: la cosa che si stava chiedendo, e la frase
+    // stessa (`frase`), in inglese. Il server usa quella al posto della sua.
+    const inglese = r.lingua === 'en' && boolDi(cfg.bot_inglese);
+    return { ...r, cosa: conLingua(inglese ? 'en' : 'it', () => cosaManca(r.passo)), frase: inglese ? frasiInglesi(db, cfg).bot_t_richiamo : '' };
+  });
 }
 
 // Si lascia andare: passo a «inizio» e dati buttati. ⚠️ Passa da «scriviStato»
@@ -5647,8 +6208,8 @@ function elencoTurni(turni, cfg, iso) {
   const slot = slotDelGiorno(cfg, iso);
   const blocco = (lista, s) => (slot[s] ? lista.join(' · ') : lista.map(riga).join('\n'));
   if (!pranzo.length || !cena.length) return blocco(turni, pranzo.length ? 'pranzo' : 'cena');
-  if (conTurni) return `*Pranzo*\n${blocco(pranzo, 'pranzo')}\n\n*Cena*\n${blocco(cena, 'cena')}`;
-  return `Pranzo: ${pranzo.join(' · ')}\nCena: ${cena.join(' · ')}`;
+  if (conTurni) return `*${dico('Pranzo', 'Lunch')}*\n${blocco(pranzo, 'pranzo')}\n\n*${dico('Cena', 'Dinner')}*\n${blocco(cena, 'cena')}`;
+  return `${dico('Pranzo', 'Lunch')}: ${pranzo.join(' · ')}\n${dico('Cena', 'Dinner')}: ${cena.join(' · ')}`;
 }
 
 // Il turno di un orario, per dirlo al cliente: { numero, da, a, unico }. `a`
@@ -5678,13 +6239,13 @@ function numeroDaDire(cfg, iso, ora) {
 function rigaTurno(cfg, iso, ora) {
   const t = turnoDellOra(cfg, iso, ora);
   if (!t) return ora;
-  const fascia = t.a ? `dalle ${t.da} alle ${oraDetta(t.a)}` : `alle ${t.da}`;
-  return t.unico ? fascia : `*${t.numero}° turno* · ${fascia}`;
+  const fascia = t.a ? dico(`dalle ${t.da} alle ${oraDetta(t.a)}`, `from ${t.da} to ${oraDetta(t.a)}`) : dico(`alle ${t.da}`, `at ${t.da}`);
+  return t.unico ? fascia : `*${dico(`${t.numero}° turno`, `${ordinaleInglese(t.numero)} seating`)}* · ${fascia}`;
 }
 // «dalle 13:00 alle 15:00», o «alle 13:00» se la fine non è scritta.
 function fasciaDetta(cfg, iso, ora) {
   const t = turnoDellOra(cfg, iso, ora);
-  return t && t.a ? `dalle ${ora} alle ${oraDetta(t.a)}` : `alle ${ora}`;
+  return t && t.a ? dico(`dalle ${ora} alle ${oraDetta(t.a)}`, `from ${ora} to ${oraDetta(t.a)}`) : dico(`alle ${ora}`, `at ${ora}`);
 }
 // Il numero detto, come turno: «il primo», «2°», «secondo», «turno 3».
 // null se il messaggio non sceglie un turno per numero.
@@ -5700,6 +6261,10 @@ function ordinaleDi(testo) {
 function oraColTurno(cfg, iso, ora) {
   const t = turnoDellOra(cfg, iso, ora);
   if (!t) return ora;
+  if (linguaInCorso === 'en') {
+    if (t.unico) return t.a ? `${ora} (until ${oraDetta(t.a)})` : ora;
+    return `${ora} (${ordinaleInglese(t.numero)} seating${t.a ? `, until ${oraDetta(t.a)}` : ''})`;
+  }
   if (t.unico) return t.a ? `${ora} (fino alle ${oraDetta(t.a)})` : ora;
   return `${ora} (${t.numero}° turno${t.a ? `, fino alle ${oraDetta(t.a)}` : ''})`;
 }
@@ -5707,6 +6272,7 @@ function oraColTurno(cfg, iso, ora) {
 // del turno non è scritta. Per la domanda sul turno che resta.
 function arrivoDetto(cfg, iso, ora) {
   const t = turnoDellOra(cfg, iso, ora);
+  if (linguaInCorso === 'en') return t && t.a ? `at ${ora}, and the table is yours until ${oraDetta(t.a)}` : `at ${ora}`;
   return t && t.a ? `alle ${ora}, e il tavolo è tuo fino alle ${oraDetta(t.a)}` : `alle ${ora}`;
 }
 
@@ -6314,7 +6880,7 @@ function sceltaFraCandidati(candidati, testo, db) {
 // bistrot a pranzo e il REAR a cena deve capire quale delle due sta toccando.
 function elencoDaScegliere(righe) {
   return righe.map((r, i) => `${i + 1}. ${dataBreve(r.data)} · ${r.ora} · `
-    + `${r.persone} ${r.persone === 1 ? 'persona' : 'persone'}`
+    + quantiDetti(r.persone)
     + (r.fuori_sala && r.locale_scelto ? ` · ${r.locale_scelto}` : '')).join('\n');
 }
 
@@ -7246,7 +7812,7 @@ function tornaIndietro(db, telefono, prima, adesso) {
   const pd = prima.dati || {};
   const storia = pd.storia || [];
   const domandaDi = (passo, testo) => String(testo || '').trim()
-    || `Ti stavo chiedendo ${COSA_MANCA[passo] || 'i dettagli della prenotazione'}.`;
+    || dico(`Ti stavo chiedendo ${cosaManca(passo)}.`, `I was asking you ${cosaManca(passo)}.`);
   // Senza storia (vedi «ricordaLaDomanda»): non si sa dove tornare, e lo si dice.
   if (!Array.isArray(pd.storia)) {
     esito.risposte.push(`${domandaDi(prima.passo, '')} Se preferisci ripartire da capo, scrivi RICOMINCIA.`);
@@ -7310,13 +7876,13 @@ function lasciataValida(testo, adesso) {
 function prenotazioneLasciataDetta(d, adesso) {
   const oggi = comeData(adesso);
   const domani = comeData(piuGiorni(new Date(oggi + 'T12:00:00'), 1));
-  const quando = [d.data ? `per ${d.data === oggi ? 'oggi' : d.data === domani ? 'domani' : dataItaliana(d.data)}` : '',
-    d.ora ? `alle ${oraDetta(d.ora)}` : ''].filter(Boolean).join(' ');
-  const persone = d.persone ? `${d.persone} ${Number(d.persone) === 1 ? 'persona' : 'persone'}` : '';
+  const quando = [d.data ? `${dico('per', 'for')} ${d.data === oggi ? dico('oggi', 'today') : d.data === domani ? dico('domani', 'tomorrow') : dataItaliana(d.data)}` : '',
+    d.ora ? `${dico('alle', 'at')} ${oraDetta(d.ora)}` : ''].filter(Boolean).join(' ');
+  const persone = d.persone ? quantiDetti(d.persone) : '';
   const dove = d.fuoriSala && d.localeScelto ? d.localeScelto : '';
   const cosa = !d.fuoriSala && d.esperienza ? d.esperienza : '';
   const tutto = [quando, persone, dove, cosa].filter(Boolean).join(', ');
-  return quando ? tutto : (tutto ? `per ${tutto}` : '');
+  return quando ? tutto : (tutto ? `${dico('per', 'for')} ${tutto}` : '');
 }
 function esitoVuoto() {
   return { risposte: [], passaAUmano: false, prenotazione: null, annullata: null, spostata: null, attesa: null };
@@ -7373,7 +7939,7 @@ function gestisciLaLasciata(db, telefono, testo, adesso, contesto) {
       }
       scriviStato(db, telefono, l.passo, l.dati, adesso);
       const domanda = String(l.dati.domanda || '').trim()
-        || `Ti stavo chiedendo ${COSA_MANCA[l.passo] || 'i dettagli della prenotazione'}.`;
+        || dico(`Ti stavo chiedendo ${cosaManca(l.passo)}.`, `I was asking you ${cosaManca(l.passo)}.`);
       const esito = esitoVuoto();
       esito.risposte.push(`${testa}\n\n${domanda}`.trim());
       return { esito };
@@ -7447,6 +8013,13 @@ function rispostaAlConsenso(db, telefono, testo, adesso) {
 }
 
 function elaboraMessaggio(db, telefono, testo, adesso = new Date(), contesto = {}) {
+  // La lingua PRIMA di tutto: anche la risposta alla domanda sulle novità
+  // («YES») va capita e detta in inglese. Vedi «L'inglese».
+  const passo = statoDi(db, telefono, adesso).passo;
+  if (linguaDellaChat(db, telefono, testo, passo) !== 'en') return elaboraNellaLingua(db, telefono, testo, adesso, contesto);
+  return conLingua('en', () => elaboraNellaLingua(db, telefono, daInglese(testo, passo), adesso, contesto));
+}
+function elaboraNellaLingua(db, telefono, testo, adesso, contesto) {
   const alConsenso = rispostaAlConsenso(db, telefono, testo, adesso);
   if (alConsenso) return alConsenso;
   const prima = statoDi(db, telefono, adesso);
@@ -7590,7 +8163,7 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
     orari: orariDetti(cfg),
   };
 
-  const di = (chiave, extra) => riempi(cfg[chiave], { ...valori, ...(extra || {}) });
+  const di = (chiave, extra) => riempi(cfg[chiave], { ...valori, ...valoriInLingua(extra) });
   // ⚠️ Le frasi con l'elenco delle esperienze le scrive il titolare, l'elenco
   // no. Riscrivendo «Ecco cosa puoi prenotare da noi:» senza {esperienze}, il
   // bot chiedeva «a quale sei interessato?» senza dire le scelte: visto dal
@@ -7761,7 +8334,7 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
   // ---- La lista d'attesa, dentro la conversazione ----
   const listaAttiva = boolDi(cfg.bot_lista_attesa);
   const minutiAttesa = Math.max(num(cfg.bot_attesa_minuti, 30), 5);
-  const quandoAttesa = (data, ora) => (ora ? `per ${dataItaliana(data)} alle ${ora}` : `per ${dataItaliana(data)}`);
+  const quandoAttesa = (data, ora) => (ora ? `${dico('per', 'for')} ${dataItaliana(data)} ${dico('alle', 'at')} ${ora}` : `${dico('per', 'for')} ${dataItaliana(data)}`);
   // La proposta in coda a un «pieno»: una riga in più, o niente se la lista è spenta.
   const propostaAttesa = (data, ora) => (listaAttiva
     ? `\n\n${di('bot_t_attesa_proposta', { quando: quandoAttesa(data, ora), data: dataItaliana(data), ora: ora || '' })}`
@@ -7892,7 +8465,8 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
     const giorni = giorniDisponibili(db, cfg, p.persone, adesso, 5, opzioni);
     if (!giorni.length) {
       return nessunPosto({ esperienza: p.esperienza }, p.persone,
-        `\n\n⚠️ La tua prenotazione di ${dataItaliana(p.data)} alle ${p.ora} resta com'era: non ho toccato niente.`);
+        dico(`\n\n⚠️ La tua prenotazione di ${dataItaliana(p.data)} alle ${p.ora} resta com'era: non ho toccato niente.`,
+            `\n\n⚠️ Your booking for ${dataItaliana(p.data)} at ${p.ora} stays as it was: I haven't changed anything.`));
     }
     salvaStato(db, telefono, 'sposta_giorno', { id: p.id, persone: p.persone, giorni, ...(p.esperienza ? { esperienza: p.esperienza } : {}) });
     risposte.push(`${di('bot_t_sposta_quale', {
@@ -7993,7 +8567,7 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
   if (stato.passo === 'sposta_conferma') {
     const scelta = interpretaSiNo(testo);
     if (scelta === null) {
-      return nonCapito('sposta_conferma', dati, 'Non ho capito: scrivi SÌ per spostarla o NO per lasciarla dov\'è.');
+      return nonCapito('sposta_conferma', dati, dico('Non ho capito: scrivi SÌ per spostarla o NO per lasciarla dov\'è.', 'I didn\'t understand: write YES to move it or NO to leave it where it is.'));
     }
     const p = db.prepare('SELECT * FROM prenotazioni WHERE id = ?').get(dati.id);
     if (scelta === false) {
@@ -8129,7 +8703,7 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
       chiudi();
       return esito;
     }
-    return nonCapito('annulla_conferma', dati, 'Non ho capito: scrivi SÌ per annullare o NO per lasciare tutto com\'è.');
+    return nonCapito('annulla_conferma', dati, dico('Non ho capito: scrivi SÌ per annullare o NO per lasciare tutto com\'è.', 'I didn\'t understand: write YES to cancel or NO to leave everything as it is.'));
   }
 
   // --- Gli eventi (vedi «Gli eventi») ---
@@ -8327,7 +8901,7 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
   // del locale sul menu viene prima.
   {
     const attivi = menuAttivi(cfg);
-    const cosa = DOMANDA_DOPO_IL_MENU[stato.passo];
+    const cosa = domandaDopoIlMenu(stato.passo);
     // Dopo il menu si riprende da dove si era; a inizio, con le esperienze,
     // «da dove si era» è la domanda sull'esperienza.
     const dopo = () => {
@@ -8418,7 +8992,7 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
       const si = interpretaSiNo(testo);
       const daRimandare = menuDaQuale(rimandaMenu);
       if (si === true && daRimandare) { manda(daRimandare); return esito; }
-      if (si === false) { risposte.push(`Va bene 👍\n\n${dopo()}`); return esito; }
+      if (si === false) { risposte.push(`${dico('Va bene', 'All right')} 👍\n\n${dopo()}`); return esito; }
     }
     if (cosa !== undefined && quale && !(stato.passo === 'persone' && personeDette(testo) !== null)
         && !(stato.passo === 'esperienza' && interpretaEsperienza(testo, esperienze) !== null)
@@ -8463,7 +9037,7 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
   // e si riprende da dove si era, come per il menu. A inizio, con le
   // esperienze, sotto arriva la domanda sull'esperienza.
   if (valori.orari && DOMANDA_DOPO_IL_MENU[stato.passo] !== undefined && chiedeGliOrari(testo)) {
-    const cosa = DOMANDA_DOPO_IL_MENU[stato.passo];
+    const cosa = domandaDopoIlMenu(stato.passo);
     // ⚠️ UN GIORNO DETTO, QUEL GIORNO (23 novembre 2026, dal titolare). A «a che
     // ora aprite sabato?» o «siete aperti il 25 dicembre?» arrivava la
     // settimana intera — e per il 25 dicembre era falsa: la festività non ci
@@ -9022,7 +9596,8 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
     const base = baseAltroLocale(a);
     // Come per la sala di sempre: i gruppi grossi li prende una persona.
     if (persone > num(cfg.bot_max_persone, 8)) {
-      risposte.push(conTesta(`Per ${persone} persone preferisco farti parlare con il locale: ti risponde una persona a breve.`));
+      risposte.push(conTesta(dico(`Per ${persone} persone preferisco farti parlare con il locale: ti risponde una persona a breve.`,
+        `For ${persone} people I'd rather put you in touch with the restaurant: a member of our staff will reply shortly.`)));
       esito.passaAUmano = true;
       azzeraStato(db, telefono);
       return esito;
@@ -9037,7 +9612,7 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
     // Meno posti di quelli chiesti: si dice quanti, e si richiede.
     if (persone > posti) {
       salvaStato(db, telefono, 'altro_locale_persone', base);
-      risposte.push(conTesta(di('bot_t_altro_locale_restano', { scelto: a.nome, posti: posti === 1 ? '1 posto' : `${posti} posti` })));
+      risposte.push(conTesta(di('bot_t_altro_locale_restano', { scelto: a.nome, posti: posti === 1 ? dico('1 posto', '1 seat') : `${posti} ${dico('posti', 'seats')}` })));
       return esito;
     }
     const prima = risposte.length;
@@ -9191,7 +9766,7 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
       const giornoRisposto = String(testo || '').includes('?') ? null : giornoDettoInsieme(testo);
       if (giornoRisposto && giornoRisposto !== dati.giornoDetto) {
         salvaStato(db, telefono, 'persone', { ...avanzato(dati), giornoDetto: giornoRisposto });
-        risposte.push(`Va bene, ${dataItaliana(giornoRisposto)} 👍\n\n${di('bot_t_quante')}`);
+        risposte.push(`${dico('Va bene', 'All right')}, ${dataItaliana(giornoRisposto)} 👍\n\n${di('bot_t_quante')}`);
         return esito;
       }
       const faq = cercaFaq(db, testo);
@@ -9268,9 +9843,9 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
   // ne ha chiesto uno. Si salvano comunque TUTTI: chi ha chiesto il pranzo e
   // poi scrive «20:00» ha cambiato idea, non sbagliato.
   function riassuntoDellaScelta(d) {
-    const quanti = d.persone ? (Number(d.persone) === 1 ? '1 persona' : `${d.persone} persone`) : '';
+    const quanti = d.persone ? quantiDetti(d.persone) : '';
     const nome = (esperienzaScelta(d) || {}).nome || '';
-    const t = nome && quanti ? `${nome} per ${quanti}` : (nome || quanti);
+    const t = nome && quanti ? `${nome} ${dico('per', 'for')} ${quanti}` : (nome || quanti);
     return t ? t.charAt(0).toUpperCase() + t.slice(1) : '';
   }
   function proponiOrari(passo, d, iso, turni, servizio) {
@@ -9376,13 +9951,13 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
   // sennò «i prossimi giorni».
   function diQualiGiorni(d) {
     const e = esperienzaScelta(d || {});
-    if (!e || diTuttiIGiorni(e)) return 'i prossimi giorni';
+    if (!e || diTuttiIGiorni(e)) return dico('i prossimi giorni', 'the next few days');
     const suoi = [];
     for (let i = 0; i <= num(cfg.bot_max_giorni, 60) && suoi.length < 2; i++) {
       const iso = comeData(piuGiorni(adesso, i));
       if (!eChiuso(db, iso) && turniAmmessi(cfg, iso, e, turniDelGiorno(cfg, iso)).length) suoi.push(iso);
     }
-    return suoi.length === 1 ? dataItaliana(suoi[0]) : 'i prossimi giorni';
+    return suoi.length === 1 ? dataItaliana(suoi[0]) : dico('i prossimi giorni', 'the next few days');
   }
   // Per quel numero di persone non c'è posto in nessun giorno: lo si dice —
   // «non abbiamo disponibilità per 3 persone» — e ci si ferma lì. NON si
@@ -9406,7 +9981,8 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
     // («per 1 persone» non si scrive: capita solo a locale colmo, ma capita.)
     // Senza il numero (non dovrebbe capitare) la frase non dice «per persone».
     risposte.push(di('bot_t_tutto_pieno', { data: diQualiGiorni(d), persone: persone || '' })
-      .replace(/\b1 persone\b/g, '1 persona').replace(/ per +persone\b/g, '') + coda);
+      .replace(/\b1 persone\b/g, '1 persona').replace(/ per +persone\b/g, '')
+      .replace(/\b1 people\b/g, '1 person').replace(/ for +people\b/g, '') + coda);
     azzeraStato(db, telefono);
     return esito;
   }
@@ -9430,7 +10006,7 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
     // orario. «Non abbiamo disponibilità per 2 persone» sarebbe falso, un
     // minuto dopo averglielo offerto. E non si passa più a una persona (29
     // dicembre 2026, vedi `nessunPosto`): si dice com'è, e si resta lì.
-    risposte.push('Non ho altri giorni o orari da proporti 🙏');
+    risposte.push(dico('Non ho altri giorni o orari da proporti 🙏', 'I have no other days or times to offer 🙏'));
     azzeraStato(db, telefono);
     return esito;
   }
@@ -9524,7 +10100,8 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
     if (persone > max) {
       // I gruppi grossi non li conferma da solo: serve una persona, che è
       // l'unica che sa se quei tavoli si possono unire.
-      risposte.push(`Per ${persone} persone preferisco farti parlare con il locale: ti risponde una persona a breve.`);
+      risposte.push(dico(`Per ${persone} persone preferisco farti parlare con il locale: ti risponde una persona a breve.`,
+        `For ${persone} people I'd rather put you in touch with the restaurant: a member of our staff will reply shortly.`));
       esito.passaAUmano = true;
       azzeraStato(db, telefono);
       return esito;
@@ -9583,7 +10160,7 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
       if (festa && festa.esperienze.length && scelta && !laNomina(festa, scelta)
           && turniDisponibili(db, cfg, iso, d.persone, adesso, {}).length) {
         const { esperienza, scelte, giorni, tentativi, ...resto } = d;
-        return chiediEsperienza({ ...resto, giornoDetto: iso }, '', `Per ${festa.nome} «${scelta.nome}» non c'è.`);
+        return chiediEsperienza({ ...resto, giornoDetto: iso }, '', dico(`Per ${festa.nome} «${scelta.nome}» non c'è.`, `“${scelta.nome}” is not available for ${festa.nome}.`));
       }
       const alternativi = giorniDisponibili(db, cfg, d.persone, adesso, 5, perEsperienza(d));
       // Chiuso e pieno sono due cose diverse: in lista d'attesa si entra solo
@@ -9721,9 +10298,9 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
         && !oltreLOrizzonte(iso, adesso) ? turniDisponibili(db, cfg, iso, persone, adesso, perEsperienza(dati)) : [];
       if (liberi.includes(ora)) {
         const d = { ...avanzato(dati), persone, data: iso, ora, turni: liberi, servizio: servizioDellOra(cfg, iso, ora), unico: undefined };
-        const cosa = [cambia.persone ? (persone === 1 ? '1 persona' : `${persone} persone`) : '',
-          cambia.data ? dataItaliana(iso) : '', cambia.ora ? `alle ${oraColTurno(cfg, iso, ora)}` : ''].filter(Boolean).join(', ');
-        const detto = `Va bene, ho corretto: ${cosa} 👍`;
+        const cosa = [cambia.persone ? quantiDetti(persone) : '',
+          cambia.data ? dataItaliana(iso) : '', cambia.ora ? `${dico('alle', 'at')} ${oraColTurno(cfg, iso, ora)}` : ''].filter(Boolean).join(', ');
+        const detto = dico(`Va bene, ho corretto: ${cosa} 👍`, `All right, I've updated it: ${cosa} 👍`);
         if (stato.passo === 'nome') {
           salvaStato(db, telefono, 'nome', d);
           risposte.push(`${detto}\n\n${di('bot_t_nome')}`);
@@ -9861,7 +10438,7 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
       const turni = turniDisponibili(db, cfg, dati.data, dati.persone, adesso);
       if (!turni.length) return tuttoPieno(dati, ora);
       salvaStato(db, telefono, 'ora', { ...dati, turni, ...(listaAttiva ? { attesaOra: ora } : {}) });
-      risposte.push(`Quell'orario si è appena riempito. Restano:\n${elencoTurni(turni, cfg, dati.data)}${propostaAttesa(dati.data, ora)}`);
+      risposte.push(`${dico('Quell\'orario si è appena riempito. Restano:', 'That time has just filled up. These are left:')}\n${elencoTurni(turni, cfg, dati.data)}${propostaAttesa(dati.data, ora)}`);
       return esito;
     }
     return conLaNotaDellOra(ora, 'ora', () => dopoLOra({ ...avanzato(dati), ora }));
@@ -9943,7 +10520,8 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
     // serve il nome e come lasciar perdere — «lascia stare» chiude davvero
     // (vedi «vuoleRinunciare»).
     if (/^(?:no+|nope|no no|no grazie|non lo so|boh|nessuno|niente)$/.test(normalizza(testo).replace(/[^a-z\s]/g, ' ').replace(/\s+/g, ' ').trim())) {
-      return nonCapito('nome', dati, 'Per tenerti il tavolo mi serve un nome 🙂 Va bene anche solo il cognome.\nSe invece hai cambiato idea, scrivimi «lascia stare».');
+      return nonCapito('nome', dati, dico('Per tenerti il tavolo mi serve un nome 🙂 Va bene anche solo il cognome.\nSe invece hai cambiato idea, scrivimi «lascia stare».',
+        'To hold the table I need a name 🙂 Just the surname is fine too.\nIf you\'ve changed your mind, write “cancel”.'));
     }
     const { nome, cognome } = dividiNome(testo);
     if (!nome) {
@@ -10142,7 +10720,7 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
       ...valori,
       // L'orario col suo turno e la fine: «19:30 (1° turno, fino alle 21:00)».
       data: dataItaliana(d.data), ora: oraDellaPrenotazione(cfg, d), persone: d.persone,
-      quanti: Number(d.persone) === 1 ? '1 persona' : `${d.persone} persone`,
+      quanti: quantiDetti(d.persone),
       nome: [d.nome, d.cognome].filter(Boolean).join(' ') || '—',
       cognome: d.cognome || '',
       telefono: d.telefono || '',
@@ -10200,7 +10778,7 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
     if (dati.nomeNostro && nonSonoIo(testo, cfg)) return nonSonoIoAlRiepilogo(dati, testo);
     const scelta = interpretaSiNo(testo);
     if (scelta === null) {
-      return nonCapito('conferma', dati, 'Non ho capito: scrivi SÌ per confermare o NO per annullare.');
+      return nonCapito('conferma', dati, dico('Non ho capito: scrivi SÌ per confermare o NO per annullare.', 'I didn\'t understand: write YES to confirm or NO to cancel.'));
     }
     if (scelta === false) {
       risposte.push(di('bot_t_rinuncia'));
@@ -10280,7 +10858,7 @@ function rispondiAlMessaggio(db, telefono, testo, adesso = new Date(), contesto 
         data: dataItaliana(d.data), ora: d.ora, persone: d.persone,
         nome: d.nome || '', cognome: d.cognome || '',
         importo: euro(conti.adesso),
-        resto: conti.resto > 0 ? `Il resto — ${euro(conti.resto)} — si salda al ristorante.\n` : '',
+        resto: conti.resto > 0 ? restoDetto(euro(conti.resto)) : '',
         scadenza: oreEMinuti(nata.pagamento_scade_at),
       };
       esito.daPagare = {
@@ -10360,17 +10938,19 @@ function prossimaLettura(db, cfg, adesso = new Date()) {
     // Oggi vale solo se la finestra deve ancora cominciare: se è già passata,
     // la prossima lettura è un altro giorno.
     if (i === 0 && ora > a) continue;
-    const quando = i === 0 ? 'oggi' : i === 1 ? 'domani' : NOMI_GIORNI[giorno.getDay()];
+    const quando = i === 0 ? dico('oggi', 'today') : i === 1 ? dico('domani', 'tomorrow') : dico(NOMI_GIORNI[giorno.getDay()], `on ${GIORNI_INGLESI[giorno.getDay()]}`);
     return { quando, ora: cfg.bot_avvisi_da || '09:00' };
   }
   // Nessun giorno di apertura nei prossimi otto: meglio non inventare un giorno.
-  return { quando: 'alla riapertura', ora: cfg.bot_avvisi_da || '09:00' };
+  return { quando: dico('alla riapertura', 'when we reopen'), ora: cfg.bot_avvisi_da || '09:00' };
 }
 
 module.exports = {
   mettiInAttesa, listaDAttesa, togliDallaAttesa, toglieDaTutteLeAttese, rimettiInAttesa, esceDallaLista,
   chiDaAvvisareInAttesa, scadenzeDellaAttesa, ATTESE_APERTE,
   preparaDatabase,
+  // L'inglese (vedi il capitolo «L'inglese»)
+  FRASI_INGLESI, frasiInglesi, linguaDelMessaggio, linguaDellaChat, linguaRicordata, daInglese, conLingua, nellaLinguaDi, dico, restoDetto,
   PREDEFINITI,
   TESTI_SUPERATI,
   config,

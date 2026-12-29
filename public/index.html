@@ -438,6 +438,21 @@
   .notifica.media { border-left: 3px solid var(--avviso-forte); }
   .barra-frasi { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 14px; }
   .barra-frasi input { flex: 1; min-width: 200px; width: auto; }
+  /* La lingua delle frasi (29 dicembre 2026): a chi scrive in inglese il bot
+     risponde in inglese. Un selettore solo, in cima: le caselle inglesi stanno
+     già nel documento accanto alle italiane, e qui si sceglie quali vedere. */
+  .lingua-frasi { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; margin: 0 0 12px; }
+  .lingua-frasi .scelta { display: inline-flex; border: 1px solid var(--bordo); border-radius: 10px; overflow: hidden; }
+  .lingua-frasi .scelta button { border: 0; background: transparent; color: var(--testo); font: inherit; padding: 9px 18px;
+                                 min-height: 42px; cursor: pointer; }
+  .lingua-frasi .scelta button + button { border-left: 1px solid var(--bordo); }
+  .lingua-frasi .scelta button[aria-pressed="true"] { background: var(--verde-scuro); color: #fff; font-weight: 600; }
+  .lingua-frasi label { display: inline-flex; align-items: center; gap: 8px; font-size: .9rem; cursor: pointer; }
+  .lingua-frasi label input { width: 18px; height: 18px; flex: none; }
+  #pren-testi .frase-inglese, #pren-testi .frase-in-italiano { display: none; }
+  #pren-testi.in-inglese .frase-inglese { display: block; }
+  #pren-testi.in-inglese .frase-in-italiano { display: block; margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  #pren-testi.in-inglese textarea.frase-testo:not(.frase-inglese) { display: none; }
   .gruppo { border-top: 1px solid var(--bordo); }
   .gruppo:last-child { border-bottom: 1px solid var(--bordo); }
   .gruppo > summary { display: flex; align-items: center; gap: 10px; cursor: pointer;
@@ -2516,6 +2531,19 @@
         </p>
         <p class="conteggio" style="margin:0 0 14px;font-family:ui-monospace,Menlo,monospace">
           {saluto} · {assistente} · {locale} · {apertura} · {nome} · {cognome} · {telefono} · {data} · {ora} · {persone} · {alternative} · {link} · {vecchiaData} · {vecchiaOra}
+        </p>
+        <!-- La lingua delle frasi: a chi scrive in inglese il bot risponde in inglese. -->
+        <div class="lingua-frasi" id="lingua-frasi">
+          <div class="scelta" role="group" aria-label="Lingua delle frasi">
+            <button type="button" data-lingua="it" aria-pressed="true">Italiano</button>
+            <button type="button" data-lingua="en" aria-pressed="false">English</button>
+          </div>
+          <label><input type="checkbox" id="inglese-acceso"> A chi scrive in inglese il bot risponde in inglese</label>
+        </div>
+        <p class="conteggio" id="lingua-frasi-nota" style="display:none;margin:0 0 14px">
+          Queste sono le frasi che il bot dice <b>in inglese</b>: sono già scritte, e puoi cambiarle come le altre.
+          Sotto ogni casella c'è la frase italiana, per confronto. I segnaposto fra graffe restano uguali.
+          Le email e i messaggi per il personale restano in italiano, e qui non compaiono.
         </p>
         <div id="pren-testi" style="display:flex;flex-direction:column;gap:16px"></div>
       </div>
@@ -8922,6 +8950,10 @@ async function caricaConfigBot() {
   // caselle nel documento, quindi «Salva le frasi» le legge lo stesso. Con un
   // contenitore nascosto e ricostruito, chi salva perderebbe quello che ha
   // scritto in un gruppo poi richiuso — e non se ne accorgerebbe.
+  // Le frasi in inglese (vedi «L'inglese» nel motore): chi ne ha una riceve
+  // una seconda casella, che si vede scegliendo «English» in cima.
+  const inglesi = d.inglese || {};
+  const righeDi = (chiave) => (chiave === 'bot_email_testo' ? 12 : chiave === 'bot_t_ora_turno' ? 6 : chiave === 'bot_t_benvenuto' ? 4 : 3);
   let numeroFrase = 0;
   const gruppi = [];
   for (const [chiave, titolo, aiuto] of TESTI_BOT) {
@@ -8932,13 +8964,16 @@ async function caricaConfigBot() {
     // «attesa» cerca l'ARGOMENTO, non la parola: senza il titolo ne trovava sei
     // su nove, perché «Si è liberato un posto» la parola non ce l'ha.
     const daCercare = (gruppi[gruppi.length - 1].titolo + ' ' + titolo + ' '
-      + (aiuto || '') + ' ' + (d.impostazioni[chiave] || '')).toLowerCase();
+      + (aiuto || '') + ' ' + (d.impostazioni[chiave] || '') + ' ' + (inglesi[chiave] || '')).toLowerCase();
     gruppi[gruppi.length - 1].voci.push(`
       <label style="display:block" data-frase="${chiave}" data-cerca="${testoSicuro(daCercare)}">
         <span style="font-weight:600;font-size:.92rem">${numeroFrase}. ${titolo}</span>
         ${aiuto ? `<br><span class="conteggio" style="margin:0">${aiuto}</span>` : ''}
         <textarea id="txt-${chiave}" autocomplete="off" rows="${chiave === 'bot_email_testo' ? 12 : chiave === 'bot_t_ora_turno' ? 6 : chiave === 'bot_t_benvenuto' ? 4 : 3}"
           class="frase-testo" style="width:100%;margin-top:5px;padding:9px;border:1px solid var(--bordo);border-radius:8px;font-family:inherit;resize:vertical">${testoSicuro(d.impostazioni[chiave] || '')}</textarea>
+        ${inglesi[chiave] !== undefined ? `<textarea id="txt-en-${chiave}" lang="en" autocomplete="off" rows="${righeDi(chiave)}" aria-label="${testoSicuro(titolo)} — in inglese"
+          class="frase-testo frase-inglese" style="width:100%;margin-top:5px;padding:9px;border:1px solid var(--bordo);border-radius:8px;font-family:inherit;resize:vertical">${testoSicuro(inglesi[chiave] || '')}</textarea>
+        <span class="conteggio frase-in-italiano">In italiano: ${testoSicuro(d.impostazioni[chiave] || '')}</span>` : ''}
         ${FRASI_CON_ELENCO.includes(chiave) ? `<span class="conteggio" data-avviso-elenco="${chiave}" style="display:none;margin:2px 0 0;color:var(--avviso-testo)"></span>` : ''}
         ${chiave === 'bot_t_ricominciato' ? '<span class="conteggio" data-avviso-domanda style="display:none;margin:2px 0 0;color:var(--avviso-testo)"></span>' : ''}
         <button class="btn btn-secondario" data-ripristina="${chiave}" style="padding:3px 9px;font-size:.78rem;margin-top:4px">Riporta com'era</button>
@@ -8964,10 +8999,16 @@ async function caricaConfigBot() {
     $('#pren-testi').querySelectorAll('details.gruppo').forEach((g) => {
       let quante = 0;
       g.querySelectorAll('[data-frase]').forEach((l) => {
-        const sì = !q || l.dataset.cerca.includes(q);
+        // In inglese si vedono solo le frasi che una versione inglese ce l'hanno.
+        const sì = (!q || l.dataset.cerca.includes(q)) && (!frasiInInglese() || !!l.querySelector('.frase-inglese'));
         l.style.display = sì ? '' : 'none';
         if (sì) quante += 1;
       });
+      const conto = g.querySelector('.quante');
+      if (conto) {
+        if (!conto.dataset.tutte) conto.dataset.tutte = conto.textContent;
+        conto.textContent = frasiInInglese() && !q ? quante : conto.dataset.tutte;
+      }
       g.style.display = quante ? '' : 'none';
       if (q) g.open = quante > 0;
       trovate += quante;
@@ -8976,6 +9017,12 @@ async function caricaConfigBot() {
       ? (trovate === 1 ? '1 frase trovata' : `${trovate} frasi trovate`) : '';
   };
   $('#cerca-frasi').addEventListener('input', cercaFrasi);
+  // Le caselle inglesi ricordano com'erano: «Salva le frasi» manda solo quelle
+  // CAMBIATE, così una frase mai toccata continua a seguire quella di fabbrica.
+  $('#pren-testi').querySelectorAll('.frase-inglese').forEach((el) => { el.dataset.iniziale = el.value; });
+  const acceso = $('#inglese-acceso');
+  if (acceso) acceso.checked = String(d.impostazioni.bot_inglese) === 'true';
+  if (frasiInInglese()) cercaFrasi();
   $('#apri-tutte').addEventListener('click', () => {
     const gruppiTutti = [...$('#pren-testi').querySelectorAll('details.gruppo')];
     const apri = gruppiTutti.some((g) => !g.open);
@@ -9014,7 +9061,7 @@ async function caricaConfigBot() {
       ev.preventDefault();
       await fetch('/api/bot/testi/ripristina', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ chiave: b.dataset.ripristina }),
+        body: JSON.stringify({ chiave: b.dataset.ripristina + (frasiInInglese() && $('#txt-en-' + b.dataset.ripristina) ? '_en' : '') }),
       });
       toast('Frase riportata com\'era');
       caricaConfigBot();
@@ -10818,10 +10865,50 @@ $('#testi-salva').addEventListener('click', async () => {
     const el = $('#txt-' + chiave);
     if (el) corpo[chiave] = el.value;
   }
-  await fetch('/api/bot/impostazioni', {
+  // Le frasi in inglese: solo quelle cambiate (la chiave italiana più «_en»).
+  const inglesiCambiate = [...$('#pren-testi').querySelectorAll('.frase-inglese')].filter((el) => el.value !== el.dataset.iniziale);
+  for (const el of inglesiCambiate) corpo[el.id.replace(/^txt-en-/, '') + '_en'] = el.value;
+  const r = await fetch('/api/bot/impostazioni', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(corpo),
   });
+  // ⚠️ Un ✅ che non ha cambiato niente è la bugia peggiore: se il server ha
+  // rifiutato, lo si dice.
+  if (!r.ok) { toast('Le frasi NON sono state salvate: riprova'); return; }
+  for (const el of inglesiCambiate) el.dataset.iniziale = el.value;
   toast('Frasi salvate');
+});
+
+// ---------------------------------------------------------------------------
+//  La lingua delle frasi
+// ---------------------------------------------------------------------------
+//  A chi scrive in inglese il bot risponde in inglese (vedi «L'inglese» in
+//  bot-prenotazioni.js). Qui si sceglie quali frasi guardare: le caselle delle
+//  due lingue stanno tutte nel documento, e il selettore mostra le une o le
+//  altre. Così «Salva le frasi» salva tutto quello che si è cambiato, in
+//  qualunque lingua lo si stia guardando.
+function frasiInInglese() { return $('#pren-testi').classList.contains('in-inglese'); }
+$('#lingua-frasi').addEventListener('click', (e) => {
+  const tasto = e.target.closest('[data-lingua]');
+  if (!tasto) return;
+  const inglese = tasto.dataset.lingua === 'en';
+  $('#pren-testi').classList.toggle('in-inglese', inglese);
+  $('#lingua-frasi').querySelectorAll('[data-lingua]').forEach((b) => b.setAttribute('aria-pressed', String(b === tasto)));
+  $('#lingua-frasi-nota').style.display = inglese ? '' : 'none';
+  // La ricerca rifà i conti: in inglese si vedono solo le frasi che hanno una versione inglese.
+  const cerca = $('#cerca-frasi');
+  if (cerca) cerca.dispatchEvent(new Event('input'));
+});
+$('#inglese-acceso').addEventListener('change', async (e) => {
+  const acceso = e.target.checked;
+  let riuscito = false;
+  try {
+    const r = await fetch('/api/bot/impostazioni', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ bot_inglese: acceso ? 'true' : 'false' }),
+    });
+    riuscito = r.ok;
+  } catch { riuscito = false; }
+  if (!riuscito) { e.target.checked = !acceso; toast('Non sono riuscito a salvare: riprova'); return; }
+  toast(acceso ? 'Fatto: a chi scrive in inglese il bot risponde in inglese' : 'Fatto: il bot risponde sempre in italiano');
 });
 
 // ---------------------------------------------------------------------------
