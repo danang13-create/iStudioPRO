@@ -3056,11 +3056,16 @@ function capienzaDi(db, cfg) {
 // rimasti, dalla più grande alla più piccola. Ignorarle vorrebbe dire
 // promettere a un altro il tavolo su cui stanno mangiando.
 function occupazioneTavoli(db, cfg, iso, ora, escludiId, tavoli = tavoliDi(db)) {
+  return tavoliPresiDa(prenotazioniSovrapposte(db, cfg, iso, ora, escludiId), tavoli);
+}
+// Lo stesso conto, per un elenco di prenotazioni già scelto: lo usa anche chi
+// guarda «chi è seduto in questo momento» (vedi `riepilogoDellaSala`).
+function tavoliPresiDa(prenotazioni, tavoli) {
   const presi = new Map();
   const perNome = new Map(tavoli.map((t) => [chiaveTavolo(t.nome), t]));
   const senza = [];
   // La più vecchia tiene il tavolo: è quella che l'aveva per prima.
-  const righe = prenotazioniSovrapposte(db, cfg, iso, ora, escludiId).sort((x, y) => x.id - y.id);
+  const righe = [...prenotazioni].sort((x, y) => x.id - y.id);
   for (const r of righe) {
     const t = perNome.get(chiaveTavolo(r.tavolo));
     if (t && !presi.has(t.id)) presi.set(t.id, r.id);
@@ -3085,6 +3090,32 @@ function occupazioneTavoli(db, cfg, iso, ora, escludiId, tavoli = tavoliDi(db)) 
     }
   }
   return presi;
+}
+
+// Quanti tavoli tengono, in tutto, le prenotazioni di un giorno: è il numero
+// grande del planning della settimana.
+//
+// ⚠️ NON è «quante prenotazioni ci sono» (29 dicembre 2026). Lo era: «una
+// prenotazione occupa un tavolo». Ma un gruppo più grande di ogni tavolo ne
+// tiene diversi, uniti (vedi `tavoliPresiDa`): il primo dell'anno, con quattro
+// prenotazioni da 5, 18, 20 e 3 persone su dieci tavoli, il planning diceva
+// «4 su 10 tavoli» con la barra quasi vuota, e la scheda del turno lì sotto
+// «9/10 tavoli · quasi pieno». Dal titolare: «non mi trovo». Aveva ragione la
+// scheda — è il conto con cui il bot dice di no — e il planning invitava a
+// prendere al telefono sei tavoli che non c'erano.
+//
+// Ogni prenotazione conta i tavoli che tiene ALLA SUA ORA, una volta sola:
+// così la somma si misura contro «tavoli × giri della giornata» senza contare
+// due volte chi sta a cavallo di due turni.
+function tavoliPresiNelGiorno(db, cfg, iso, tavoli = tavoliDi(db)) {
+  if (!tavoli.length) return 0;
+  const vive = db.prepare('SELECT id, ora FROM prenotazioni WHERE data = ? AND fuori_sala = 0 AND stato IN ' + dentro(STATI_VIVI)).all(iso);
+  let quanti = 0;
+  for (const ora of new Set(vive.map((r) => r.ora))) {
+    const loro = new Set(vive.filter((r) => r.ora === ora).map((r) => r.id));
+    for (const id of occupazioneTavoli(db, cfg, iso, ora, null, tavoli).values()) if (loro.has(id)) quanti += 1;
+  }
+  return quanti;
 }
 
 // ⚠️ Il bot NON scrive il numero del tavolo sulle prenotazioni. Deciso dal
@@ -3218,7 +3249,7 @@ function riepilogoDellaSala(db, cfg, iso) {
   const conTavoli = tavoli.length > 0;
   const totale = conTavoli ? tavoli.length : capienzaDi(db, cfg);
   const passo = passoDi(cfg);
-  const vive = db.prepare('SELECT ora, persone, tavolo FROM prenotazioni WHERE data = ? AND fuori_sala = 0 AND stato IN ' + dentro(STATI_VIVI)).all(iso);
+  const vive = db.prepare('SELECT id, ora, persone, tavolo FROM prenotazioni WHERE data = ? AND fuori_sala = 0 AND stato IN ' + dentro(STATI_VIVI)).all(iso);
   // Quante aspettano ancora il numero del tavolo (vedi `daAssegnare`).
   const nomi = new Set(tavoli.map((x) => chiaveTavolo(x.nome)));
   const senzaTavolo = (lista) => (conTavoli ? lista.filter((r) => !nomi.has(chiaveTavolo(r.tavolo))).length : 0);
@@ -3282,7 +3313,9 @@ function riepilogoDellaSala(db, cfg, iso) {
       const seduti = (t) => vive.filter((r) => inMinuti(r.ora) <= t && t < fineDelTavolo(cfg, fasce, r.ora));
       const picco = delServizio.reduce((m, r) => {
         const insieme = seduti(inMinuti(r.ora));
-        return Math.max(m, conTavoli ? insieme.length : insieme.reduce((n, x) => n + x.persone, 0));
+        // ⚠️ A tavoli VERI, uniti compresi (29 dicembre 2026): contando le
+        // prenotazioni, un gruppo da venti valeva un tavolo come una coppia.
+        return Math.max(m, conTavoli ? tavoliPresiDa(insieme, tavoli).size : insieme.reduce((n, x) => n + x.persone, 0));
       }, 0);
       const pieno = picco >= totale;
       righe.push({ servizio, etichetta: `${NOMI[servizio]} ${orari[0]}${orari.length > 1 ? `–${orari[orari.length - 1]}` : ''}`,
@@ -10226,7 +10259,7 @@ module.exports = {
   oraDetta,
   fasceDi, fasceValide, fasceDaiTurni, slotValidi, slotDi, slotDelGiorno, fasceDelGiorno, fineDelTavolo, passoDi, giriDelGiorno, FASCE_PER_GIORNO,
   servizioDellOra, servizioDetto, servizioPerOrario, elencoTurni, SERVIZI, turnoDellOra, numeroDaDire, rigaTurno, oraColTurno, arrivoDetto, fasciaDetta, ordinaleDi, interpretaTurno,
-  tavoliDi, usaTavoli, capienzaDi, trovaTavolo, postoPer, ciStanno, gruppoMassimo, tavoliLiberi,
+  tavoliDi, usaTavoli, capienzaDi, tavoliPresiNelGiorno, trovaTavolo, postoPer, ciStanno, gruppoMassimo, tavoliLiberi,
   chiTieneIlTavolo, chiaveTavolo, riepilogoDelGiorno, numeroDelTurno, tavoloCheResta, daAssegnare, tavoliPresiPer, minimoDi, adattoA, personeMassimeBot, prenotazioniSovrapposte, POSTI_MASSIMI_TAVOLO,
   importoDaPagare, regolaDelPagamento, pagamentoInUso,
   serveIlPagamento,

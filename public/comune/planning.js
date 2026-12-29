@@ -96,8 +96,10 @@ window.Planning = (function () {
         : chiusoConGente ? `⚠️ chiuso, ma ${prenotazioni} pren.`
         : salaChiusa ? 'chiuso'
         : !prenotazioni ? 'libero'
-        // Coi tavoli il numero grande sono già le prenotazioni (un tavolo
-        // ciascuna): sotto ci vanno i coperti, che servono alla cucina.
+        // Coi tavoli il numero grande sono i TAVOLI che le prenotazioni
+        // tengono — uniti compresi: un gruppo da venti ne tiene quattro (vedi
+        // `tavoliPresiNelGiorno` nel motore), lo stesso conto della scheda del
+        // turno. Sotto ci vanno i coperti, che servono alla cucina.
         : `${g.conTavoli ? `${coperti} coperti` : `${prenotazioni} pren.`}${pieno ? ' · pieno' : quasi ? ' · quasi pieno' : ''}`;
       // Una riga per ogni altro locale di quel giorno: il nome, le persone
       // sui suoi coperti, e «pieno» a parole quando lo è. 🍝 è l'icona del
@@ -117,7 +119,7 @@ window.Planning = (function () {
                 title="${sicuro(g.etichetta + (salaChiusa
                   ? (chiusoConGente ? ` — chiuso, ma ci sono ${prenotazioni} prenotazioni per ${coperti} coperti` : ' — chiuso')
                   : g.conTavoli
-                    ? ` — ${g.tavoliOccupati} tavoli su ${g.tavoliCapienza}, ${coperti} coperti`
+                    ? ` — ${g.tavoliOccupati} tavoli su ${g.tavoliCapienza}, ${coperti} coperti, ${prenotazioni} ${prenotazioni === 1 ? 'prenotazione' : 'prenotazioni'}`
                     : ` — ${coperti} coperti su ${capienza}, ${prenotazioni} prenotazioni`) + titoloAltri)}">
           <span class="gg">${GG[settimanale]} ${gg}${g.oggi ? ' · oggi' : ''}</span>
           <span class="num">${salaChiusa && !chiusoConGente ? '—' : occupati}</span>

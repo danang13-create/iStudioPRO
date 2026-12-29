@@ -9473,10 +9473,14 @@ const rottaSettimana = (req, res) => {
   const perTurno = bot.capienzaDi(db, cfg);
   // ⚠️ Con i tavoli la giornata si misura a TAVOLI. A coperti, quattordici
   // tavoli presi da quattordici coppie fanno 28 coperti su 52: il planning
-  // disegnava la barra a metà, e il bot intanto rifiutava tutti. Una
-  // prenotazione occupa un tavolo, quindi i tavoli occupati sono le
-  // prenotazioni; quelli possibili, i tavoli per i giri della giornata.
-  const quantiTavoli = bot.tavoliDi(db).length;
+  // disegnava la barra a metà, e il bot intanto rifiutava tutti. I tavoli
+  // possibili sono i tavoli per i giri della giornata.
+  // ⚠️ Quelli occupati NON sono le prenotazioni (29 dicembre 2026): un gruppo
+  // da venti ne tiene quattro, uniti. Li conta il motore, con lo stesso conto
+  // delle schede dei turni (`tavoliPresiNelGiorno`): prima il planning diceva
+  // «4 su 10 tavoli» sopra una scheda che diceva «9/10 tavoli · quasi pieno».
+  const elencoTavoli = bot.tavoliDi(db);
+  const quantiTavoli = elencoTavoli.length;
 
   const giorni = [];
   for (let i = 0; i < 7; i++) {
@@ -9527,7 +9531,7 @@ const rottaSettimana = (req, res) => {
       coperti: coperti(righe),
       prenotazioni: righe.length,
       conTavoli: quantiTavoli > 0,
-      tavoliOccupati: inSala.length,
+      tavoliOccupati: quantiTavoli ? bot.tavoliPresiNelGiorno(db, cfg, data, elencoTavoli) : 0,
       tavoliCapienza: chiusoSala ? 0 : quantiTavoli * bot.giriDelGiorno(cfg, data),
       // La sala di sempre e gli altri locali, ciascuno coi suoi numeri: nel
       // riquadro il bistrot ha la sua riga (vedi `planning.js`). I totali qui
